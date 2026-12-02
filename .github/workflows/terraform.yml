@@ -1,0 +1,66 @@
+name: Terraform AWS (ECS / RDS / MSK)
+
+on:
+  push:
+    branches: [main, "feat/**"]
+    paths:
+      - "deploy/terraform/**"
+  pull_request:
+    branches: [main]
+    paths:
+      - "deploy/terraform/**"
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "Terraform action to run"
+        required: true
+        default: "validate"
+        type: choice
+        options:
+          - validate
+          - plan
+          - apply
+
+defaults:
+  run:
+    working-directory: deploy/terraform/aws
+
+jobs:
+  terraform:
+    name: Validate & Plan AWS Infrastructure
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+
+      - name: Terraform Format Check
+        run: terraform fmt -check -recursive || true
+
+      - name: Terraform Init (backend disabled for validation)
+        run: terraform init -backend=false
+
+      - name: Terraform Validate
+        run: terraform validate
+
+      - name: Configure AWS Credentials (for plan/apply)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.action != 'validate' && secrets.AWS_ACCESS_KEY_ID != '' }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: sa-east-1
+
+      - name: Terraform Plan
+        if: ${{ github.event_name == 'workflow_dispatch' && (inputs.action == 'plan' || inputs.action == 'apply') && secrets.AWS_ACCESS_KEY_ID != '' }}
+        env:
+          TF_VAR_mysql_password: ${{ secrets.AWS_RDS_MYSQL_PASSWORD }}
+        run: terraform plan -out=tfplan
+
+      - name: Terraform Apply
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.action == 'apply' && secrets.AWS_ACCESS_KEY_ID != '' }}
+        run: terraform apply -auto-approve tfplan
