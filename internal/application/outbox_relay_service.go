@@ -113,6 +113,50 @@ func (s *OutboxRelayService) Run(ctx context.Context) {
 			} else if count > 0 {
 				s.logger.Debug("outbox relay batch completed", "published", count)
 			}
+			s.collectLagMetrics(ctx)
+		}
+	}
+}
+
+func (s *OutboxRelayService) collectLagMetrics(ctx context.Context) {
+	if s.metrics == nil {
+		return
+	}
+	stats, err := s.outboxRepo.GetStats(ctx)
+	if err != nil {
+		return
+	}
+	s.metrics.OutboxPendingCount.Set(float64(stats.PendingCount))
+	s.metrics.OutboxOldestPendingAgeSec.Set(stats.OldestPendingAgeSec)
+}
+
+func (s *OutboxRelayService) RunRetentionCleanup(ctx context.Context, retentionHours int, interval time.Duration) {
+	if retentionHours <= 0 {
+		retentionHours = 168
+	}
+	if interval <= 0 {
+		interval = 10 * time.Minute
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			cutoff := time.Now().UTC().Add(-time.Duration(retentionHours) * time.Hour)
+			deleted, err := s.outboxRepo.CleanPublishedOlderThan(ctx, cutoff, 500)
+			if err != nil && ctx.Err() == nil {
+				s.logger.Error("outbox retention cleanup failed", "error", err)
+				continue
+			}
+			if deleted > 0 {
+				if s.metrics != nil {
+					s.metrics.OutboxCleanedTotal.Add(float64(deleted))
+				}
+				s.logger.Info("purged old published outbox events", "deleted", deleted, "cutoff", cutoff.Format(time.RFC3339))
+			}
 		}
 	}
 }

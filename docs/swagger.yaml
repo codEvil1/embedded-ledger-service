@@ -1,5 +1,35 @@
 basePath: /
 definitions:
+  domain.AccountDiscrepancy:
+    properties:
+      account_id:
+        type: string
+      computed_ledger_cents:
+        type: integer
+      difference_cents:
+        type: integer
+      stored_total_cents:
+        type: integer
+    type: object
+  domain.AccountHold:
+    properties:
+      account_id:
+        type: string
+      amount_cents:
+        type: integer
+      created_at:
+        type: string
+      id:
+        type: string
+      reason:
+        type: string
+      reference_id:
+        type: string
+      resolved_at:
+        type: string
+      status:
+        $ref: '#/definitions/domain.HoldStatus'
+    type: object
   domain.EntryType:
     enum:
     - CREDIT
@@ -35,6 +65,16 @@ definitions:
     x-enum-varnames:
     - FailedWebhookStatusFailed
     - FailedWebhookStatusReprocessed
+  domain.HoldStatus:
+    enum:
+    - ACTIVE
+    - CAPTURED
+    - RELEASED
+    type: string
+    x-enum-varnames:
+    - HoldStatusActive
+    - HoldStatusCaptured
+    - HoldStatusReleased
   domain.LedgerEntry:
     properties:
       account_id:
@@ -52,6 +92,25 @@ definitions:
       id:
         type: string
     type: object
+  domain.ReconciliationReport:
+    properties:
+      account_discrepancies:
+        items:
+          $ref: '#/definitions/domain.AccountDiscrepancy'
+        type: array
+      accounts_checked:
+        type: integer
+      checked_at:
+        type: string
+      double_entry_balanced:
+        type: boolean
+      healthy:
+        type: boolean
+      total_double_entry_credit_cents:
+        type: integer
+      total_double_entry_debit_cents:
+        type: integer
+    type: object
   http.AccountResponse:
     properties:
       balance_cents:
@@ -68,6 +127,9 @@ definitions:
       merchant_name:
         example: Loja Exemplo LTDA
         type: string
+      pending_cents:
+        example: 0
+        type: integer
       status:
         example: ACTIVE
         type: string
@@ -85,6 +147,9 @@ definitions:
       merchant_name:
         example: Loja Exemplo LTDA
         type: string
+      pending_cents:
+        example: 2000
+        type: integer
       status:
         example: ACTIVE
         type: string
@@ -98,6 +163,18 @@ definitions:
         type: string
       merchant_name:
         example: Loja Exemplo LTDA
+        type: string
+    type: object
+  http.CreateHoldRequest:
+    properties:
+      amount_cents:
+        example: 2500
+        type: integer
+      reason:
+        example: Reserva de saque Pix pendente
+        type: string
+      reference_id:
+        example: hold-pix-payout-001
         type: string
     type: object
   http.ErrorResponse:
@@ -129,6 +206,15 @@ definitions:
         type: string
       timestamp:
         type: string
+    type: object
+  http.HoldsListResponse:
+    properties:
+      count:
+        type: integer
+      items:
+        items:
+          $ref: '#/definitions/domain.AccountHold'
+        type: array
     type: object
   http.PaymentWebhookRequest:
     properties:
@@ -164,6 +250,21 @@ definitions:
       status:
         example: SETTLED
         type: string
+    type: object
+  http.ReprocessBatchRequest:
+    properties:
+      limit:
+        example: 50
+        type: integer
+    type: object
+  http.ReprocessBatchResponse:
+    properties:
+      message:
+        example: failed webhooks re-enqueued into transactional outbox
+        type: string
+      reprocessed_count:
+        example: 12
+        type: integer
     type: object
   http.ReprocessResponse:
     properties:
@@ -207,12 +308,13 @@ info:
   contact:
     name: Embedded Finance Team
   description: Microsserviço de Embedded Finance (Conta Digital & Webhooks) em Go
-    com Arquitetura Hexagonal, Lock Pessimista, Transactional Outbox, Apache Kafka
-    e OpenTelemetry.
+    com Arquitetura Hexagonal, Lock Pessimista, Double-Entry Accounting, Balance Holds,
+    Reconciliação Contábil, Assinatura HMAC-SHA256, Transactional Outbox, Apache Kafka
+    (KRaft) e OpenTelemetry.
   license:
     name: MIT
   title: Embedded Ledger Service API
-  version: 1.0.0
+  version: 2.0.0
 paths:
   /healthz:
     get:
@@ -282,7 +384,8 @@ paths:
       - Accounts
   /v1/accounts/{id}/balance:
     get:
-      description: Retorna o saldo atual em centavos e o status da conta digital informada.
+      description: Retorna o saldo disponível (balance_cents), o saldo reservado em
+        holds (pending_cents) e o status da conta.
       parameters:
       - description: ID da conta (UUID)
         in: path
@@ -304,9 +407,136 @@ paths:
           description: Internal Server Error
           schema:
             $ref: '#/definitions/http.ErrorResponse'
-      summary: Consultar saldo da conta digital
+      summary: Consultar saldo disponível e reservado (pending) da conta digital
       tags:
       - Accounts
+  /v1/accounts/{id}/holds:
+    get:
+      description: Lista holds ativos, capturados e liberados da conta digital.
+      parameters:
+      - description: ID da conta (UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/http.HoldsListResponse'
+      summary: Listar reservas de saldo (Holds) da conta
+      tags:
+      - Balance Holds
+    post:
+      consumes:
+      - application/json
+      description: Move valor de balance_cents (disponível) para pending_cents (reservado)
+        com lock pessimista e partida dobrada.
+      parameters:
+      - description: ID da conta (UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Dados da reserva
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/http.CreateHoldRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            $ref: '#/definitions/domain.AccountHold'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
+      summary: Criar reserva de saldo (Hold)
+      tags:
+      - Balance Holds
+  /v1/accounts/{id}/holds/{hold_id}/capture:
+    post:
+      description: Efetiva um hold ativo como DEBIT definitivo no Ledger, registrando
+        partida dobrada e evento Outbox.
+      parameters:
+      - description: ID da conta (UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: ID do hold (UUID)
+        in: path
+        name: hold_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/domain.AccountHold'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
+      summary: Capturar (liquidar) reserva de saldo
+      tags:
+      - Balance Holds
+  /v1/accounts/{id}/holds/{hold_id}/release:
+    post:
+      description: Devolve o valor reservado de pending_cents para balance_cents.
+      parameters:
+      - description: ID da conta (UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: ID do hold (UUID)
+        in: path
+        name: hold_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/domain.AccountHold'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
+      summary: Liberar (cancelar) reserva de saldo
+      tags:
+      - Balance Holds
   /v1/accounts/{id}/statement:
     get:
       description: Retorna os lançamentos imutáveis (CREDIT/DEBIT) da conta ordenados
@@ -348,6 +578,10 @@ paths:
       description: Lista registros da tabela failed_webhooks para diagnóstico operacional
         e reprocessamento.
       parameters:
+      - description: API Key administrativa (obrigatória se ADMIN_AUTH_ENABLED=true)
+        in: header
+        name: X-Admin-API-Key
+        type: string
       - description: Filtro por status (FAILED ou REPROCESSED)
         in: query
         name: status
@@ -363,18 +597,26 @@ paths:
           description: OK
           schema:
             $ref: '#/definitions/http.FailedWebhooksListResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
         "500":
           description: Internal Server Error
           schema:
             $ref: '#/definitions/http.ErrorResponse'
       summary: Listar webhooks na DLQ
       tags:
-      - Admin DLQ
+      - Admin Ops
   /v1/admin/dlq/{id}/reprocess:
     post:
       description: Marca o webhook falho como REPROCESSED e o reinsere atomicamente
         na tabela outbox_events para nova publicação no Kafka.
       parameters:
+      - description: API Key administrativa
+        in: header
+        name: X-Admin-API-Key
+        type: string
       - description: ID do registro em failed_webhooks (UUID)
         in: path
         name: id
@@ -387,6 +629,10 @@ paths:
           description: Accepted
           schema:
             $ref: '#/definitions/http.ReprocessResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
         "404":
           description: Not Found
           schema:
@@ -399,17 +645,88 @@ paths:
           description: Internal Server Error
           schema:
             $ref: '#/definitions/http.ErrorResponse'
-      summary: Reprocessar webhook da DLQ
+      summary: Reprocessar webhook individual da DLQ
       tags:
-      - Admin DLQ
+      - Admin Ops
+  /v1/admin/dlq/reprocess-batch:
+    post:
+      consumes:
+      - application/json
+      description: Reinsere atomicamente até N webhooks com status FAILED na tabela
+        outbox_events (usando FOR UPDATE SKIP LOCKED).
+      parameters:
+      - description: API Key administrativa
+        in: header
+        name: X-Admin-API-Key
+        type: string
+      - description: Limite de itens no lote (padrão 50)
+        in: body
+        name: request
+        schema:
+          $ref: '#/definitions/http.ReprocessBatchRequest'
+      produces:
+      - application/json
+      responses:
+        "202":
+          description: Accepted
+          schema:
+            $ref: '#/definitions/http.ReprocessBatchResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
+      summary: Reprocessar webhooks da DLQ em lote
+      tags:
+      - Admin Ops
+  /v1/admin/reconciliation:
+    get:
+      description: Audita se o saldo de cada conta (disponível + pendente) bate exatamente
+        com o somatório de ledger_entries e se as partidas dobradas (DEBIT == CREDIT)
+        estão balanceadas.
+      parameters:
+      - description: API Key administrativa
+        in: header
+        name: X-Admin-API-Key
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/domain.ReconciliationReport'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
+      summary: Executar auditoria de reconciliação contábil
+      tags:
+      - Admin Ops
   /v1/webhooks/payments:
     post:
       consumes:
       - application/json
-      description: Processa confirmação de pagamento (CREDIT ou DEBIT) com idempotência
-        transacional, lock pessimista (FOR UPDATE) e Transactional Outbox. Eventos
-        duplicados retornam 200 OK sem alterar saldo.
+      description: Processa confirmação de pagamento (CREDIT ou DEBIT) com assinatura
+        HMAC-SHA256, idempotência transacional, lock pessimista (FOR UPDATE), Double-Entry
+        Accounting e Transactional Outbox.
       parameters:
+      - description: Assinatura HMAC-SHA256 sobre <timestamp>.<raw_body> (obrigatório
+          se WEBHOOK_HMAC_REQUIRED=true)
+        in: header
+        name: X-Signature-HMAC-SHA256
+        type: string
+      - description: Unix timestamp em segundos (proteção anti-replay 5 min)
+        in: header
+        name: X-Webhook-Timestamp
+        type: string
       - description: 'Opcional: propaga taxa de erro (0.0 a 1.0) para o simulador
           PHP ERP'
         in: header
@@ -436,12 +753,20 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/http.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
         "404":
           description: Not Found
           schema:
             $ref: '#/definitions/http.ErrorResponse'
         "422":
           description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
+        "429":
+          description: Too Many Requests
           schema:
             $ref: '#/definitions/http.ErrorResponse'
         "500":

@@ -103,6 +103,10 @@ func (s *stubDLQRepo) Reprocess(_ context.Context, id, _ string, _ map[string]st
 	}, nil
 }
 
+func (s *stubDLQRepo) ReprocessBatch(_ context.Context, _ int, _ string, _ map[string]string) (int, error) {
+	return 2, nil
+}
+
 type stubHealth struct{ err error }
 
 func (h stubHealth) Check(_ context.Context) error { return h.err }

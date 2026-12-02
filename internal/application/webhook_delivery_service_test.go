@@ -76,6 +76,10 @@ func (r *stubFailedRepo) Reprocess(_ context.Context, _ string, _ string, _ map[
 	return nil, nil
 }
 
+func (r *stubFailedRepo) ReprocessBatch(_ context.Context, _ int, _ string, _ map[string]string) (int, error) {
+	return 0, nil
+}
+
 func discardLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
@@ -213,5 +217,48 @@ func TestWebhookDeliveryNonRetryable4xxGoesDirectlyToDLQ(t *testing.T) {
 	}
 	if len(failedRepo.items) != 1 || len(pub.messages) != 1 {
 		t.Fatalf("expected immediate DLQ routing")
+	}
+}
+
+func TestWebhookDeliveryAsyncRetrySchedulesRetryTopic(t *testing.T) {
+	erp := &stubERPClient{
+		fn: func(_ int) error {
+			return &application.RetryableError{StatusCode: 500, Err: errors.New("boom"), Retryable: true}
+		},
+	}
+	pub := &stubPublisher{}
+	failedRepo := &stubFailedRepo{}
+
+	svc := application.NewWebhookDeliveryService(
+		erp, pub, failedRepo,
+		"finance.payment.settled.dlq",
+		3, 100*time.Millisecond, 1*time.Second,
+		discardLogger(), nil,
+	)
+	svc.WithAsyncRetry("finance.payment.settled.retry", true)
+	svc.WithSleepFunc(func(_ context.Context, _ time.Duration) error { return nil })
+
+	payload, _ := json.Marshal(domain.PaymentSettledEvent{EventID: "evt-async-1", AccountID: "acc-1"})
+
+	// Attempt 1 fails -> schedules attempt 2 on retry topic (non-blocking, zero DLQ).
+	if err := svc.DeliverPaymentSettled(context.Background(), payload, nil); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(pub.messages) != 1 || pub.messages[0].Topic != "finance.payment.settled.retry" {
+		t.Fatalf("expected message on retry topic, got %+v", pub.messages)
+	}
+	if pub.messages[0].Headers["x-retry-attempt"] != "2" {
+		t.Fatalf("expected x-retry-attempt=2, got %q", pub.messages[0].Headers["x-retry-attempt"])
+	}
+	if len(failedRepo.items) != 0 {
+		t.Fatalf("expected zero DLQ items on attempt 1")
+	}
+
+	// Attempt 3 fails -> routes to DLQ + persists failed_webhook.
+	if err := svc.DeliverPaymentSettled(context.Background(), payload, map[string]string{"x-retry-attempt": "3"}); err != nil {
+		t.Fatalf("unexpected error on final attempt: %v", err)
+	}
+	if len(failedRepo.items) != 1 || pub.messages[1].Topic != "finance.payment.settled.dlq" {
+		t.Fatalf("expected DLQ routing on final attempt")
 	}
 }

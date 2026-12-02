@@ -13,15 +13,33 @@ import (
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 
 	"github.com/bruno/embedded-ledger-service/internal/platform/observability"
+	"github.com/bruno/embedded-ledger-service/internal/platform/security"
 )
 
+type RouterOptions struct {
+	AdminAuthEnabled bool
+	AdminAPIKey      string
+	RateLimitEnabled bool
+	RateLimitRPS     float64
+	RateLimitBurst   int
+}
+
 func NewRouter(h *Handler, metrics *observability.Metrics, logger *slog.Logger) http.Handler {
+	return NewRouterWithOptions(h, metrics, logger, RouterOptions{})
+}
+
+func NewRouterWithOptions(h *Handler, metrics *observability.Metrics, logger *slog.Logger, opts RouterOptions) http.Handler {
 	r := chi.NewRouter()
 
 	r.Use(middleware.RequestID)
 	r.Use(middleware.RealIP)
 	r.Use(middleware.Recoverer)
 	r.Use(metricsAndLoggingMiddleware(metrics, logger))
+
+	if opts.RateLimitEnabled {
+		rl := NewRateLimiter(opts.RateLimitRPS, opts.RateLimitBurst, metrics)
+		r.Use(rl.Middleware(true))
+	}
 
 	r.Get("/healthz", h.Healthz)
 	r.Get("/readyz", h.Readyz)
@@ -37,10 +55,20 @@ func NewRouter(h *Handler, metrics *observability.Metrics, logger *slog.Logger) 
 		r.Get("/accounts/{id}/balance", h.GetBalance)
 		r.Get("/accounts/{id}/statement", h.GetStatement)
 
+		r.Post("/accounts/{id}/holds", h.CreateHold)
+		r.Get("/accounts/{id}/holds", h.ListHolds)
+		r.Post("/accounts/{id}/holds/{hold_id}/capture", h.CaptureHold)
+		r.Post("/accounts/{id}/holds/{hold_id}/release", h.ReleaseHold)
+
 		r.Post("/webhooks/payments", h.ReceivePaymentWebhook)
 
-		r.Get("/admin/dlq", h.ListFailedWebhooks)
-		r.Post("/admin/dlq/{id}/reprocess", h.ReprocessFailedWebhook)
+		r.Route("/admin", func(r chi.Router) {
+			r.Use(security.RequireAdminAuth(opts.AdminAuthEnabled, opts.AdminAPIKey))
+			r.Get("/dlq", h.ListFailedWebhooks)
+			r.Post("/dlq/{id}/reprocess", h.ReprocessFailedWebhook)
+			r.Post("/dlq/reprocess-batch", h.ReprocessDLQBatch)
+			r.Get("/reconciliation", h.RunReconciliation)
+		})
 	})
 
 	return otelhttp.NewHandler(r, "embedded-ledger-api",

@@ -16,6 +16,7 @@ type AccountResponse struct {
 	MerchantName string    `json:"merchant_name" example:"Loja Exemplo LTDA"`
 	Document     string    `json:"document" example:"12345678000199"`
 	BalanceCents int64     `json:"balance_cents" example:"15000"`
+	PendingCents int64     `json:"pending_cents" example:"0"`
 	Status       string    `json:"status" example:"ACTIVE"`
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
@@ -25,8 +26,29 @@ type BalanceResponse struct {
 	AccountID    string    `json:"account_id" example:"550e8400-e29b-41d4-a716-446655440000"`
 	MerchantName string    `json:"merchant_name" example:"Loja Exemplo LTDA"`
 	BalanceCents int64     `json:"balance_cents" example:"15000"`
+	PendingCents int64     `json:"pending_cents" example:"2000"`
 	Status       string    `json:"status" example:"ACTIVE"`
 	UpdatedAt    time.Time `json:"updated_at"`
+}
+
+type CreateHoldRequest struct {
+	ReferenceID string `json:"reference_id" example:"hold-pix-payout-001"`
+	AmountCents int64  `json:"amount_cents" example:"2500"`
+	Reason      string `json:"reason" example:"Reserva de saque Pix pendente"`
+}
+
+type HoldsListResponse struct {
+	Items []domain.AccountHold `json:"items"`
+	Count int                  `json:"count"`
+}
+
+type ReprocessBatchRequest struct {
+	Limit int `json:"limit" example:"50"`
+}
+
+type ReprocessBatchResponse struct {
+	ReprocessedCount int    `json:"reprocessed_count" example:"12"`
+	Message          string `json:"message" example:"failed webhooks re-enqueued into transactional outbox"`
 }
 
 type PaymentWebhookRequest struct {

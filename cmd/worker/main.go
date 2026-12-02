@@ -51,10 +51,18 @@ func main() {
 
 	outboxRepo := outboundmysql.NewOutboxRepository(db)
 	failedWebhookRepo := outboundmysql.NewFailedWebhookRepository(db)
+	reconciliationRepo := outboundmysql.NewReconciliationRepository(db)
 	kafkaProducer := outboundkafka.NewProducer(cfg.KafkaBrokers)
 	defer kafkaProducer.Close()
 
-	erpHTTPClient := erpclient.NewHTTPClient(cfg.ERPWebhookURL, cfg.ERPWebhookTimeout)
+	erpHTTPClient := erpclient.NewHTTPClientWithOptions(erpclient.Options{
+		Endpoint:                cfg.ERPWebhookURL,
+		Timeout:                 cfg.ERPWebhookTimeout,
+		HMACSecret:              cfg.ERPHMACSecret,
+		CircuitBreakerThreshold: cfg.CircuitBreakerThreshold,
+		CircuitBreakerTimeout:   cfg.CircuitBreakerTimeout,
+		Metrics:                 metrics,
+	})
 
 	relaySvc := application.NewOutboxRelayService(
 		outboxRepo,
@@ -76,15 +84,30 @@ func main() {
 		logger,
 		metrics,
 	)
+	deliverySvc.WithAsyncRetry(cfg.KafkaTopicPaymentSettledRetry, cfg.WebhookAsyncRetry)
 
-	consumer := inboundkafka.NewConsumer(
+	reconciliationSvc := application.NewReconciliationService(reconciliationRepo, logger, metrics)
+
+	primaryConsumer := inboundkafka.NewConsumer(
 		cfg.KafkaBrokers,
 		cfg.KafkaTopicPaymentSettled,
 		cfg.KafkaConsumerGroup,
 		deliverySvc,
 		logger,
 	)
-	defer consumer.Close()
+	defer primaryConsumer.Close()
+
+	var retryConsumer *inboundkafka.Consumer
+	if cfg.WebhookAsyncRetry && cfg.KafkaTopicPaymentSettledRetry != "" {
+		retryConsumer = inboundkafka.NewConsumer(
+			cfg.KafkaBrokers,
+			cfg.KafkaTopicPaymentSettledRetry,
+			cfg.KafkaRetryConsumerGroup,
+			deliverySvc,
+			logger,
+		)
+		defer retryConsumer.Close()
+	}
 
 	// Operational HTTP server for Prometheus metrics and worker health probes.
 	mysqlHealth := outboundmysql.NewDBHealthChecker(db)
@@ -128,11 +151,35 @@ func main() {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		consumer.Run(ctx)
+		relaySvc.RunRetentionCleanup(ctx, cfg.OutboxRetentionHours, cfg.OutboxCleanupInterval)
 	}()
 
+	wg.Add(1)
 	go func() {
-		logger.Info("worker metrics server listening", "port", cfg.WorkerMetricsPort)
+		defer wg.Done()
+		reconciliationSvc.RunPeriodic(ctx, cfg.ReconcileInterval)
+	}()
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		primaryConsumer.Run(ctx)
+	}()
+
+	if retryConsumer != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			retryConsumer.Run(ctx)
+		}()
+	}
+
+	go func() {
+		logger.Info("worker metrics server listening",
+			"port", cfg.WorkerMetricsPort,
+			"async_retry", cfg.WebhookAsyncRetry,
+			"circuit_breaker_threshold", cfg.CircuitBreakerThreshold,
+		)
 		if err := opsServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Error("worker metrics server error", "error", err)
 		}

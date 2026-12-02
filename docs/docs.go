@@ -120,14 +120,14 @@ const docTemplate = `{
         },
         "/v1/accounts/{id}/balance": {
             "get": {
-                "description": "Retorna o saldo atual em centavos e o status da conta digital informada.",
+                "description": "Retorna o saldo disponível (balance_cents), o saldo reservado em holds (pending_cents) e o status da conta.",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "Accounts"
                 ],
-                "summary": "Consultar saldo da conta digital",
+                "summary": "Consultar saldo disponível e reservado (pending) da conta digital",
                 "parameters": [
                     {
                         "type": "string",
@@ -152,6 +152,194 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/http.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/accounts/{id}/holds": {
+            "get": {
+                "description": "Lista holds ativos, capturados e liberados da conta digital.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Balance Holds"
+                ],
+                "summary": "Listar reservas de saldo (Holds) da conta",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "ID da conta (UUID)",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/http.HoldsListResponse"
+                        }
+                    }
+                }
+            },
+            "post": {
+                "description": "Move valor de balance_cents (disponível) para pending_cents (reservado) com lock pessimista e partida dobrada.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Balance Holds"
+                ],
+                "summary": "Criar reserva de saldo (Hold)",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "ID da conta (UUID)",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Dados da reserva",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/http.CreateHoldRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "Created",
+                        "schema": {
+                            "$ref": "#/definitions/domain.AccountHold"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/http.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/http.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/http.ErrorResponse"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/http.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/accounts/{id}/holds/{hold_id}/capture": {
+            "post": {
+                "description": "Efetiva um hold ativo como DEBIT definitivo no Ledger, registrando partida dobrada e evento Outbox.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Balance Holds"
+                ],
+                "summary": "Capturar (liquidar) reserva de saldo",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "ID da conta (UUID)",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "ID do hold (UUID)",
+                        "name": "hold_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/domain.AccountHold"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/http.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/http.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/accounts/{id}/holds/{hold_id}/release": {
+            "post": {
+                "description": "Devolve o valor reservado de pending_cents para balance_cents.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Balance Holds"
+                ],
+                "summary": "Liberar (cancelar) reserva de saldo",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "ID da conta (UUID)",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "ID do hold (UUID)",
+                        "name": "hold_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/domain.AccountHold"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/http.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
                         "schema": {
                             "$ref": "#/definitions/http.ErrorResponse"
                         }
@@ -219,10 +407,16 @@ const docTemplate = `{
                     "application/json"
                 ],
                 "tags": [
-                    "Admin DLQ"
+                    "Admin Ops"
                 ],
                 "summary": "Listar webhooks na DLQ",
                 "parameters": [
+                    {
+                        "type": "string",
+                        "description": "API Key administrativa (obrigatória se ADMIN_AUTH_ENABLED=true)",
+                        "name": "X-Admin-API-Key",
+                        "in": "header"
+                    },
                     {
                         "type": "string",
                         "description": "Filtro por status (FAILED ou REPROCESSED)",
@@ -243,6 +437,63 @@ const docTemplate = `{
                             "$ref": "#/definitions/http.FailedWebhooksListResponse"
                         }
                     },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/http.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/http.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/admin/dlq/reprocess-batch": {
+            "post": {
+                "description": "Reinsere atomicamente até N webhooks com status FAILED na tabela outbox_events (usando FOR UPDATE SKIP LOCKED).",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Admin Ops"
+                ],
+                "summary": "Reprocessar webhooks da DLQ em lote",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "API Key administrativa",
+                        "name": "X-Admin-API-Key",
+                        "in": "header"
+                    },
+                    {
+                        "description": "Limite de itens no lote (padrão 50)",
+                        "name": "request",
+                        "in": "body",
+                        "schema": {
+                            "$ref": "#/definitions/http.ReprocessBatchRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "202": {
+                        "description": "Accepted",
+                        "schema": {
+                            "$ref": "#/definitions/http.ReprocessBatchResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/http.ErrorResponse"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
@@ -259,10 +510,16 @@ const docTemplate = `{
                     "application/json"
                 ],
                 "tags": [
-                    "Admin DLQ"
+                    "Admin Ops"
                 ],
-                "summary": "Reprocessar webhook da DLQ",
+                "summary": "Reprocessar webhook individual da DLQ",
                 "parameters": [
+                    {
+                        "type": "string",
+                        "description": "API Key administrativa",
+                        "name": "X-Admin-API-Key",
+                        "in": "header"
+                    },
                     {
                         "type": "string",
                         "description": "ID do registro em failed_webhooks (UUID)",
@@ -276,6 +533,12 @@ const docTemplate = `{
                         "description": "Accepted",
                         "schema": {
                             "$ref": "#/definitions/http.ReprocessResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/http.ErrorResponse"
                         }
                     },
                     "404": {
@@ -299,9 +562,49 @@ const docTemplate = `{
                 }
             }
         },
+        "/v1/admin/reconciliation": {
+            "get": {
+                "description": "Audita se o saldo de cada conta (disponível + pendente) bate exatamente com o somatório de ledger_entries e se as partidas dobradas (DEBIT == CREDIT) estão balanceadas.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Admin Ops"
+                ],
+                "summary": "Executar auditoria de reconciliação contábil",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "API Key administrativa",
+                        "name": "X-Admin-API-Key",
+                        "in": "header"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/domain.ReconciliationReport"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/http.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/http.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/v1/webhooks/payments": {
             "post": {
-                "description": "Processa confirmação de pagamento (CREDIT ou DEBIT) com idempotência transacional, lock pessimista (FOR UPDATE) e Transactional Outbox. Eventos duplicados retornam 200 OK sem alterar saldo.",
+                "description": "Processa confirmação de pagamento (CREDIT ou DEBIT) com assinatura HMAC-SHA256, idempotência transacional, lock pessimista (FOR UPDATE), Double-Entry Accounting e Transactional Outbox.",
                 "consumes": [
                     "application/json"
                 ],
@@ -313,6 +616,18 @@ const docTemplate = `{
                 ],
                 "summary": "Receber webhook de pagamento (PSP -\u003e Go)",
                 "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Assinatura HMAC-SHA256 sobre \u003ctimestamp\u003e.\u003craw_body\u003e (obrigatório se WEBHOOK_HMAC_REQUIRED=true)",
+                        "name": "X-Signature-HMAC-SHA256",
+                        "in": "header"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Unix timestamp em segundos (proteção anti-replay 5 min)",
+                        "name": "X-Webhook-Timestamp",
+                        "in": "header"
+                    },
                     {
                         "type": "string",
                         "description": "Opcional: propaga taxa de erro (0.0 a 1.0) para o simulador PHP ERP",
@@ -348,6 +663,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/http.ErrorResponse"
                         }
                     },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/http.ErrorResponse"
+                        }
+                    },
                     "404": {
                         "description": "Not Found",
                         "schema": {
@@ -356,6 +677,12 @@ const docTemplate = `{
                     },
                     "422": {
                         "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/http.ErrorResponse"
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
                         "schema": {
                             "$ref": "#/definitions/http.ErrorResponse"
                         }
@@ -371,6 +698,52 @@ const docTemplate = `{
         }
     },
     "definitions": {
+        "domain.AccountDiscrepancy": {
+            "type": "object",
+            "properties": {
+                "account_id": {
+                    "type": "string"
+                },
+                "computed_ledger_cents": {
+                    "type": "integer"
+                },
+                "difference_cents": {
+                    "type": "integer"
+                },
+                "stored_total_cents": {
+                    "type": "integer"
+                }
+            }
+        },
+        "domain.AccountHold": {
+            "type": "object",
+            "properties": {
+                "account_id": {
+                    "type": "string"
+                },
+                "amount_cents": {
+                    "type": "integer"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "reference_id": {
+                    "type": "string"
+                },
+                "resolved_at": {
+                    "type": "string"
+                },
+                "status": {
+                    "$ref": "#/definitions/domain.HoldStatus"
+                }
+            }
+        },
         "domain.EntryType": {
             "type": "string",
             "enum": [
@@ -422,6 +795,19 @@ const docTemplate = `{
                 "FailedWebhookStatusReprocessed"
             ]
         },
+        "domain.HoldStatus": {
+            "type": "string",
+            "enum": [
+                "ACTIVE",
+                "CAPTURED",
+                "RELEASED"
+            ],
+            "x-enum-varnames": [
+                "HoldStatusActive",
+                "HoldStatusCaptured",
+                "HoldStatusReleased"
+            ]
+        },
         "domain.LedgerEntry": {
             "type": "object",
             "properties": {
@@ -448,6 +834,35 @@ const docTemplate = `{
                 }
             }
         },
+        "domain.ReconciliationReport": {
+            "type": "object",
+            "properties": {
+                "account_discrepancies": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/domain.AccountDiscrepancy"
+                    }
+                },
+                "accounts_checked": {
+                    "type": "integer"
+                },
+                "checked_at": {
+                    "type": "string"
+                },
+                "double_entry_balanced": {
+                    "type": "boolean"
+                },
+                "healthy": {
+                    "type": "boolean"
+                },
+                "total_double_entry_credit_cents": {
+                    "type": "integer"
+                },
+                "total_double_entry_debit_cents": {
+                    "type": "integer"
+                }
+            }
+        },
         "http.AccountResponse": {
             "type": "object",
             "properties": {
@@ -469,6 +884,10 @@ const docTemplate = `{
                 "merchant_name": {
                     "type": "string",
                     "example": "Loja Exemplo LTDA"
+                },
+                "pending_cents": {
+                    "type": "integer",
+                    "example": 0
                 },
                 "status": {
                     "type": "string",
@@ -494,6 +913,10 @@ const docTemplate = `{
                     "type": "string",
                     "example": "Loja Exemplo LTDA"
                 },
+                "pending_cents": {
+                    "type": "integer",
+                    "example": 2000
+                },
                 "status": {
                     "type": "string",
                     "example": "ACTIVE"
@@ -513,6 +936,23 @@ const docTemplate = `{
                 "merchant_name": {
                     "type": "string",
                     "example": "Loja Exemplo LTDA"
+                }
+            }
+        },
+        "http.CreateHoldRequest": {
+            "type": "object",
+            "properties": {
+                "amount_cents": {
+                    "type": "integer",
+                    "example": 2500
+                },
+                "reason": {
+                    "type": "string",
+                    "example": "Reserva de saque Pix pendente"
+                },
+                "reference_id": {
+                    "type": "string",
+                    "example": "hold-pix-payout-001"
                 }
             }
         },
@@ -558,6 +998,20 @@ const docTemplate = `{
                 },
                 "timestamp": {
                     "type": "string"
+                }
+            }
+        },
+        "http.HoldsListResponse": {
+            "type": "object",
+            "properties": {
+                "count": {
+                    "type": "integer"
+                },
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/domain.AccountHold"
+                    }
                 }
             }
         },
@@ -607,6 +1061,28 @@ const docTemplate = `{
                 "status": {
                     "type": "string",
                     "example": "SETTLED"
+                }
+            }
+        },
+        "http.ReprocessBatchRequest": {
+            "type": "object",
+            "properties": {
+                "limit": {
+                    "type": "integer",
+                    "example": 50
+                }
+            }
+        },
+        "http.ReprocessBatchResponse": {
+            "type": "object",
+            "properties": {
+                "message": {
+                    "type": "string",
+                    "example": "failed webhooks re-enqueued into transactional outbox"
+                },
+                "reprocessed_count": {
+                    "type": "integer",
+                    "example": 12
                 }
             }
         },
@@ -670,12 +1146,12 @@ const docTemplate = `{
 
 // SwaggerInfo holds exported Swagger Info so clients can modify it
 var SwaggerInfo = &swag.Spec{
-	Version:          "1.0.0",
+	Version:          "2.0.0",
 	Host:             "",
 	BasePath:         "/",
 	Schemes:          []string{},
 	Title:            "Embedded Ledger Service API",
-	Description:      "Microsserviço de Embedded Finance (Conta Digital & Webhooks) em Go com Arquitetura Hexagonal, Lock Pessimista, Transactional Outbox, Apache Kafka e OpenTelemetry.",
+	Description:      "Microsserviço de Embedded Finance (Conta Digital & Webhooks) em Go com Arquitetura Hexagonal, Lock Pessimista, Double-Entry Accounting, Balance Holds, Reconciliação Contábil, Assinatura HMAC-SHA256, Transactional Outbox, Apache Kafka (KRaft) e OpenTelemetry.",
 	InfoInstanceName: "swagger",
 	SwaggerTemplate:  docTemplate,
 	LeftDelim:        "{{",

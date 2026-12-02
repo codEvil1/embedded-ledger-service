@@ -20,8 +20,8 @@ import (
 )
 
 // @title           Embedded Ledger Service API
-// @version         1.0.0
-// @description     Microsserviço de Embedded Finance (Conta Digital & Webhooks) em Go com Arquitetura Hexagonal, Lock Pessimista, Transactional Outbox, Apache Kafka e OpenTelemetry.
+// @version         2.0.0
+// @description     Microsserviço de Embedded Finance (Conta Digital & Webhooks) em Go com Arquitetura Hexagonal, Lock Pessimista, Double-Entry Accounting, Balance Holds, Reconciliação Contábil, Assinatura HMAC-SHA256, Transactional Outbox, Apache Kafka (KRaft) e OpenTelemetry.
 // @contact.name    Embedded Finance Team
 // @license.name    MIT
 // @BasePath        /
@@ -62,6 +62,8 @@ func main() {
 
 	accountRepo := outboundmysql.NewAccountRepository(db)
 	settlementRepo := outboundmysql.NewLedgerSettlementRepository(db)
+	holdRepo := outboundmysql.NewHoldRepository(db)
+	reconciliationRepo := outboundmysql.NewReconciliationRepository(db)
 	failedWebhookRepo := outboundmysql.NewFailedWebhookRepository(db)
 
 	mysqlHealth := outboundmysql.NewDBHealthChecker(db)
@@ -69,10 +71,20 @@ func main() {
 
 	accountSvc := application.NewAccountService(accountRepo)
 	paymentSvc := application.NewPaymentWebhookService(settlementRepo, cfg.KafkaTopicPaymentSettled, metrics)
+	holdSvc := application.NewHoldService(holdRepo, cfg.KafkaTopicPaymentSettled, metrics)
 	adminDLQSvc := application.NewAdminDLQService(failedWebhookRepo, cfg.KafkaTopicPaymentSettled, metrics)
+	reconciliationSvc := application.NewReconciliationService(reconciliationRepo, logger, metrics)
 
-	handler := inboundhttp.NewHandler(accountSvc, paymentSvc, adminDLQSvc, mysqlHealth, kafkaHealth, logger)
-	router := inboundhttp.NewRouter(handler, metrics, logger)
+	handler := inboundhttp.NewHandler(accountSvc, paymentSvc, adminDLQSvc, mysqlHealth, kafkaHealth, logger).
+		WithFintechServices(holdSvc, reconciliationSvc, cfg.WebhookHMACSecret, cfg.WebhookHMACRequired, metrics)
+
+	router := inboundhttp.NewRouterWithOptions(handler, metrics, logger, inboundhttp.RouterOptions{
+		AdminAuthEnabled: cfg.AdminAuthEnabled,
+		AdminAPIKey:      cfg.AdminAPIKey,
+		RateLimitEnabled: cfg.RateLimitEnabled,
+		RateLimitRPS:     cfg.RateLimitRPS,
+		RateLimitBurst:   cfg.RateLimitBurst,
+	})
 
 	srv := &http.Server{
 		Addr:              fmt.Sprintf(":%s", cfg.APIPort),
@@ -87,6 +99,9 @@ func main() {
 	go func() {
 		logger.Info("api server listening",
 			"port", cfg.APIPort,
+			"rate_limit_enabled", cfg.RateLimitEnabled,
+			"hmac_required", cfg.WebhookHMACRequired,
+			"admin_auth_enabled", cfg.AdminAuthEnabled,
 			"swagger_url", fmt.Sprintf("http://localhost:%s/swagger/index.html", cfg.APIPort),
 		)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {

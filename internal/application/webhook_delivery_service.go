@@ -45,6 +45,8 @@ type WebhookDeliveryService struct {
 	erpClient   domain.ERPWebhookClient
 	publisher   domain.EventPublisher
 	failedRepo  domain.FailedWebhookRepository
+	retryTopic  string
+	asyncRetry  bool
 	dlqTopic    string
 	maxAttempts int
 	backoffBase time.Duration
@@ -94,6 +96,11 @@ func (s *WebhookDeliveryService) WithSleepFunc(fn SleepFunc) {
 	}
 }
 
+func (s *WebhookDeliveryService) WithAsyncRetry(retryTopic string, enabled bool) {
+	s.retryTopic = retryTopic
+	s.asyncRetry = enabled && retryTopic != ""
+}
+
 func (s *WebhookDeliveryService) DeliverPaymentSettled(
 	ctx context.Context,
 	rawPayload json.RawMessage,
@@ -119,12 +126,18 @@ func (s *WebhookDeliveryService) DeliverPaymentSettled(
 		attribute.String("event.id", eventID),
 		attribute.String("account.id", settled.AccountID),
 		attribute.Int("webhook.max_attempts", s.maxAttempts),
+		attribute.Bool("webhook.async_retry", s.asyncRetry),
 	)
 
 	log := observability.LoggerWithTrace(consumeCtx, s.logger).With(
 		"event_id", eventID,
 		"account_id", settled.AccountID,
 	)
+
+	// Non-blocking async retry mode: attempt once per Kafka delivery and schedule delayed retries via retry topic.
+	if s.asyncRetry {
+		return s.deliverAsyncSingleAttempt(consumeCtx, span, eventID, settled, rawPayload, headers, log)
+	}
 
 	var lastErr error
 	attempts := 0
@@ -173,6 +186,95 @@ func (s *WebhookDeliveryService) DeliverPaymentSettled(
 	span.SetStatus(codes.Error, "webhook delivery exhausted retries; routing to DLQ")
 
 	return s.routeToDLQ(consumeCtx, eventID, settled.AccountID, rawPayload, lastErr, attempts, log)
+}
+
+func (s *WebhookDeliveryService) deliverAsyncSingleAttempt(
+	ctx context.Context,
+	span trace.Span,
+	eventID string,
+	settled domain.PaymentSettledEvent,
+	rawPayload json.RawMessage,
+	headers map[string]string,
+	log *slog.Logger,
+) error {
+	attempt := 1
+	if rawAttempt, ok := headers["x-retry-attempt"]; ok {
+		if parsed, err := strconv.Atoi(rawAttempt); err == nil && parsed > 0 {
+			attempt = parsed
+		}
+	}
+
+	// Honor scheduled delay on retry topic messages.
+	if rawNotBefore, ok := headers["x-retry-not-before"]; ok {
+		if notBeforeMs, err := strconv.ParseInt(rawNotBefore, 10, 64); err == nil {
+			wait := time.Until(time.UnixMilli(notBeforeMs))
+			if wait > 0 {
+				if sleepErr := s.sleepFn(ctx, wait); sleepErr != nil {
+					return sleepErr
+				}
+			}
+		}
+	}
+
+	start := time.Now()
+	err := s.erpClient.SendPaymentNotification(ctx, rawPayload, settled.SimulationHeaders)
+	duration := time.Since(start).Seconds()
+
+	if err == nil {
+		if s.metrics != nil {
+			s.metrics.WebhookDeliveryTotal.WithLabelValues("success").Inc()
+			s.metrics.WebhookDeliveryDuration.WithLabelValues("success").Observe(duration)
+		}
+		log.Info("erp webhook delivered successfully", "attempt", attempt)
+		return nil
+	}
+
+	retryable := isRetryable(err)
+	if s.metrics != nil {
+		s.metrics.WebhookDeliveryTotal.WithLabelValues("failed_attempt").Inc()
+		s.metrics.WebhookDeliveryDuration.WithLabelValues("failed").Observe(duration)
+	}
+
+	log.Warn("erp webhook delivery attempt failed",
+		"attempt", attempt,
+		"max_attempts", s.maxAttempts,
+		"retryable", retryable,
+		"error", err,
+	)
+
+	if retryable && attempt < s.maxAttempts {
+		backoff := s.calculateBackoffWithJitter(attempt)
+		notBefore := time.Now().UTC().Add(backoff).UnixMilli()
+
+		retryHeaders := observability.InjectTraceContext(ctx)
+		if retryHeaders == nil {
+			retryHeaders = map[string]string{}
+		}
+		retryHeaders["x-retry-attempt"] = strconv.Itoa(attempt + 1)
+		retryHeaders["x-retry-not-before"] = strconv.FormatInt(notBefore, 10)
+		retryHeaders["x-last-error"] = err.Error()
+
+		key := settled.AccountID
+		if key == "" {
+			key = eventID
+		}
+		if pubErr := s.publisher.Publish(ctx, s.retryTopic, key, rawPayload, retryHeaders); pubErr != nil {
+			return fmt.Errorf("publish to async retry topic: %w", pubErr)
+		}
+		if s.metrics != nil {
+			s.metrics.WebhookDeliveryTotal.WithLabelValues("scheduled_retry").Inc()
+		}
+		log.Info("scheduled non-blocking async retry",
+			"retry_topic", s.retryTopic,
+			"next_attempt", attempt+1,
+			"backoff", backoff.String(),
+		)
+		return nil
+	}
+
+	span.RecordError(err)
+	span.SetStatus(codes.Error, "webhook delivery exhausted retries; routing to DLQ")
+	return s.routeToDLQ(ctx, eventID, settled.AccountID, rawPayload, err, attempt, log)
 }
 
 func (s *WebhookDeliveryService) routeToDLQ(

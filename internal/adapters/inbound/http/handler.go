@@ -15,15 +15,21 @@ import (
 	"github.com/bruno/embedded-ledger-service/internal/application"
 	"github.com/bruno/embedded-ledger-service/internal/domain"
 	"github.com/bruno/embedded-ledger-service/internal/platform/observability"
+	"github.com/bruno/embedded-ledger-service/internal/platform/security"
 )
 
 type Handler struct {
-	accounts   *application.AccountService
-	payments   *application.PaymentWebhookService
-	adminDLQ   *application.AdminDLQService
-	mysqlCheck domain.HealthChecker
-	kafkaCheck domain.HealthChecker
-	logger     *slog.Logger
+	accounts            *application.AccountService
+	payments            *application.PaymentWebhookService
+	holds               *application.HoldService
+	adminDLQ            *application.AdminDLQService
+	reconciliation      *application.ReconciliationService
+	mysqlCheck          domain.HealthChecker
+	kafkaCheck          domain.HealthChecker
+	webhookHMACSecret   string
+	webhookHMACRequired bool
+	metrics             *observability.Metrics
+	logger              *slog.Logger
 }
 
 func NewHandler(
@@ -42,6 +48,21 @@ func NewHandler(
 		kafkaCheck: kafkaCheck,
 		logger:     logger,
 	}
+}
+
+func (h *Handler) WithFintechServices(
+	holds *application.HoldService,
+	reconciliation *application.ReconciliationService,
+	hmacSecret string,
+	hmacRequired bool,
+	metrics *observability.Metrics,
+) *Handler {
+	h.holds = holds
+	h.reconciliation = reconciliation
+	h.webhookHMACSecret = hmacSecret
+	h.webhookHMACRequired = hmacRequired
+	h.metrics = metrics
+	return h
 }
 
 // CreateAccount godoc
@@ -74,6 +95,7 @@ func (h *Handler) CreateAccount(w http.ResponseWriter, r *http.Request) {
 		MerchantName: acc.MerchantName,
 		Document:     acc.Document,
 		BalanceCents: acc.BalanceCents,
+		PendingCents: acc.PendingCents,
 		Status:       string(acc.Status),
 		CreatedAt:    acc.CreatedAt,
 		UpdatedAt:    acc.UpdatedAt,
@@ -81,8 +103,8 @@ func (h *Handler) CreateAccount(w http.ResponseWriter, r *http.Request) {
 }
 
 // GetBalance godoc
-// @Summary      Consultar saldo da conta digital
-// @Description  Retorna o saldo atual em centavos e o status da conta digital informada.
+// @Summary      Consultar saldo disponível e reservado (pending) da conta digital
+// @Description  Retorna o saldo disponível (balance_cents), o saldo reservado em holds (pending_cents) e o status da conta.
 // @Tags         Accounts
 // @Produce      json
 // @Param        id   path      string  true  "ID da conta (UUID)"
@@ -102,6 +124,7 @@ func (h *Handler) GetBalance(w http.ResponseWriter, r *http.Request) {
 		AccountID:    acc.ID,
 		MerchantName: acc.MerchantName,
 		BalanceCents: acc.BalanceCents,
+		PendingCents: acc.PendingCents,
 		Status:       string(acc.Status),
 		UpdatedAt:    acc.UpdatedAt,
 	})
@@ -141,19 +164,126 @@ func (h *Handler) GetStatement(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// CreateHold godoc
+// @Summary      Criar reserva de saldo (Hold)
+// @Description  Move valor de balance_cents (disponível) para pending_cents (reservado) com lock pessimista e partida dobrada.
+// @Tags         Balance Holds
+// @Accept       json
+// @Produce      json
+// @Param        id       path      string             true  "ID da conta (UUID)"
+// @Param        request  body      CreateHoldRequest  true  "Dados da reserva"
+// @Success      201      {object}  domain.AccountHold
+// @Failure      400      {object}  ErrorResponse
+// @Failure      404      {object}  ErrorResponse
+// @Failure      409      {object}  ErrorResponse
+// @Failure      422      {object}  ErrorResponse
+// @Router       /v1/accounts/{id}/holds [post]
+func (h *Handler) CreateHold(w http.ResponseWriter, r *http.Request) {
+	if h.holds == nil {
+		writeJSONError(w, http.StatusNotImplemented, "not_configured", "hold service not configured")
+		return
+	}
+	accountID := chi.URLParam(r, "id")
+	var req CreateHoldRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid_json", "request body must be valid JSON")
+		return
+	}
+	hold, err := h.holds.CreateHold(r.Context(), accountID, req.ReferenceID, req.AmountCents, req.Reason)
+	if err != nil {
+		h.handleDomainError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, hold)
+}
+
+// ListHolds godoc
+// @Summary      Listar reservas de saldo (Holds) da conta
+// @Description  Lista holds ativos, capturados e liberados da conta digital.
+// @Tags         Balance Holds
+// @Produce      json
+// @Param        id   path      string  true  "ID da conta (UUID)"
+// @Success      200  {object}  HoldsListResponse
+// @Router       /v1/accounts/{id}/holds [get]
+func (h *Handler) ListHolds(w http.ResponseWriter, r *http.Request) {
+	if h.holds == nil {
+		writeJSONError(w, http.StatusNotImplemented, "not_configured", "hold service not configured")
+		return
+	}
+	accountID := chi.URLParam(r, "id")
+	items, err := h.holds.ListHolds(r.Context(), accountID)
+	if err != nil {
+		h.handleDomainError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, HoldsListResponse{Items: items, Count: len(items)})
+}
+
+// CaptureHold godoc
+// @Summary      Capturar (liquidar) reserva de saldo
+// @Description  Efetiva um hold ativo como DEBIT definitivo no Ledger, registrando partida dobrada e evento Outbox.
+// @Tags         Balance Holds
+// @Produce      json
+// @Param        id       path      string  true  "ID da conta (UUID)"
+// @Param        hold_id  path      string  true  "ID do hold (UUID)"
+// @Success      200      {object}  domain.AccountHold
+// @Failure      404      {object}  ErrorResponse
+// @Failure      409      {object}  ErrorResponse
+// @Router       /v1/accounts/{id}/holds/{hold_id}/capture [post]
+func (h *Handler) CaptureHold(w http.ResponseWriter, r *http.Request) {
+	if h.holds == nil {
+		writeJSONError(w, http.StatusNotImplemented, "not_configured", "hold service not configured")
+		return
+	}
+	hold, err := h.holds.CaptureHold(r.Context(), chi.URLParam(r, "id"), chi.URLParam(r, "hold_id"))
+	if err != nil {
+		h.handleDomainError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, hold)
+}
+
+// ReleaseHold godoc
+// @Summary      Liberar (cancelar) reserva de saldo
+// @Description  Devolve o valor reservado de pending_cents para balance_cents.
+// @Tags         Balance Holds
+// @Produce      json
+// @Param        id       path      string  true  "ID da conta (UUID)"
+// @Param        hold_id  path      string  true  "ID do hold (UUID)"
+// @Success      200      {object}  domain.AccountHold
+// @Failure      404      {object}  ErrorResponse
+// @Failure      409      {object}  ErrorResponse
+// @Router       /v1/accounts/{id}/holds/{hold_id}/release [post]
+func (h *Handler) ReleaseHold(w http.ResponseWriter, r *http.Request) {
+	if h.holds == nil {
+		writeJSONError(w, http.StatusNotImplemented, "not_configured", "hold service not configured")
+		return
+	}
+	hold, err := h.holds.ReleaseHold(r.Context(), chi.URLParam(r, "id"), chi.URLParam(r, "hold_id"))
+	if err != nil {
+		h.handleDomainError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, hold)
+}
+
 // ReceivePaymentWebhook godoc
 // @Summary      Receber webhook de pagamento (PSP -> Go)
-// @Description  Processa confirmação de pagamento (CREDIT ou DEBIT) com idempotência transacional, lock pessimista (FOR UPDATE) e Transactional Outbox. Eventos duplicados retornam 200 OK sem alterar saldo.
+// @Description  Processa confirmação de pagamento (CREDIT ou DEBIT) com assinatura HMAC-SHA256, idempotência transacional, lock pessimista (FOR UPDATE), Double-Entry Accounting e Transactional Outbox.
 // @Tags         Webhooks
 // @Accept       json
 // @Produce      json
+// @Param        X-Signature-HMAC-SHA256  header    string                 false  "Assinatura HMAC-SHA256 sobre <timestamp>.<raw_body> (obrigatório se WEBHOOK_HMAC_REQUIRED=true)"
+// @Param        X-Webhook-Timestamp      header    string                 false  "Unix timestamp em segundos (proteção anti-replay 5 min)"
 // @Param        X-Simulate-Failure-Rate  header    string                 false  "Opcional: propaga taxa de erro (0.0 a 1.0) para o simulador PHP ERP"
 // @Param        X-Simulate-Delay-Ms      header    string                 false  "Opcional: propaga atraso em ms para o simulador PHP ERP"
 // @Param        request                  body      PaymentWebhookRequest  true   "Payload do evento PSP"
 // @Success      200                      {object}  PaymentWebhookResponse
 // @Failure      400                      {object}  ErrorResponse
+// @Failure      401                      {object}  ErrorResponse
 // @Failure      404                      {object}  ErrorResponse
 // @Failure      422                      {object}  ErrorResponse
+// @Failure      429                      {object}  ErrorResponse
 // @Failure      500                      {object}  ErrorResponse
 // @Router       /v1/webhooks/payments [post]
 func (h *Handler) ReceivePaymentWebhook(w http.ResponseWriter, r *http.Request) {
@@ -161,6 +291,19 @@ func (h *Handler) ReceivePaymentWebhook(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid_body", "failed to read request body")
 		return
+	}
+
+	// Enforce HMAC signature verification when required OR whenever signature header is supplied.
+	sigHeader := r.Header.Get(security.HeaderSignature)
+	if h.webhookHMACSecret != "" && (h.webhookHMACRequired || sigHeader != "") {
+		tsHeader := r.Header.Get(security.HeaderTimestamp)
+		if err := security.VerifyWebhookSignature(h.webhookHMACSecret, sigHeader, tsHeader, rawBody, time.Now().UTC(), security.DefaultMaxSkew); err != nil {
+			if h.metrics != nil {
+				h.metrics.WebhookSignatureRejected.Inc()
+			}
+			writeJSONError(w, http.StatusUnauthorized, "invalid_webhook_signature", err.Error())
+			return
+		}
 	}
 
 	var req PaymentWebhookRequest
@@ -210,12 +353,14 @@ func (h *Handler) ReceivePaymentWebhook(w http.ResponseWriter, r *http.Request) 
 // ListFailedWebhooks godoc
 // @Summary      Listar webhooks na DLQ
 // @Description  Lista registros da tabela failed_webhooks para diagnóstico operacional e reprocessamento.
-// @Tags         Admin DLQ
+// @Tags         Admin Ops
 // @Produce      json
-// @Param        status  query     string  false  "Filtro por status (FAILED ou REPROCESSED)"
-// @Param        limit   query     int     false  "Limite de registros (padrão 50)"
-// @Success      200     {object}  FailedWebhooksListResponse
-// @Failure      500     {object}  ErrorResponse
+// @Param        X-Admin-API-Key  header    string  false  "API Key administrativa (obrigatória se ADMIN_AUTH_ENABLED=true)"
+// @Param        status           query     string  false  "Filtro por status (FAILED ou REPROCESSED)"
+// @Param        limit            query     int     false  "Limite de registros (padrão 50)"
+// @Success      200              {object}  FailedWebhooksListResponse
+// @Failure      401              {object}  ErrorResponse
+// @Failure      500              {object}  ErrorResponse
 // @Router       /v1/admin/dlq [get]
 func (h *Handler) ListFailedWebhooks(w http.ResponseWriter, r *http.Request) {
 	status := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("status")))
@@ -234,15 +379,17 @@ func (h *Handler) ListFailedWebhooks(w http.ResponseWriter, r *http.Request) {
 }
 
 // ReprocessFailedWebhook godoc
-// @Summary      Reprocessar webhook da DLQ
+// @Summary      Reprocessar webhook individual da DLQ
 // @Description  Marca o webhook falho como REPROCESSED e o reinsere atomicamente na tabela outbox_events para nova publicação no Kafka.
-// @Tags         Admin DLQ
+// @Tags         Admin Ops
 // @Produce      json
-// @Param        id   path      string  true  "ID do registro em failed_webhooks (UUID)"
-// @Success      202  {object}  ReprocessResponse
-// @Failure      404  {object}  ErrorResponse
-// @Failure      409  {object}  ErrorResponse
-// @Failure      500  {object}  ErrorResponse
+// @Param        X-Admin-API-Key  header    string  false  "API Key administrativa"
+// @Param        id               path      string  true   "ID do registro em failed_webhooks (UUID)"
+// @Success      202              {object}  ReprocessResponse
+// @Failure      401              {object}  ErrorResponse
+// @Failure      404              {object}  ErrorResponse
+// @Failure      409              {object}  ErrorResponse
+// @Failure      500              {object}  ErrorResponse
 // @Router       /v1/admin/dlq/{id}/reprocess [post]
 func (h *Handler) ReprocessFailedWebhook(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
@@ -259,6 +406,60 @@ func (h *Handler) ReprocessFailedWebhook(w http.ResponseWriter, r *http.Request)
 		ReprocessedAt: fw.ReprocessedAt,
 		Message:       "webhook re-enqueued into transactional outbox",
 	})
+}
+
+// ReprocessDLQBatch godoc
+// @Summary      Reprocessar webhooks da DLQ em lote
+// @Description  Reinsere atomicamente até N webhooks com status FAILED na tabela outbox_events (usando FOR UPDATE SKIP LOCKED).
+// @Tags         Admin Ops
+// @Accept       json
+// @Produce      json
+// @Param        X-Admin-API-Key  header    string                 false  "API Key administrativa"
+// @Param        request          body      ReprocessBatchRequest  false  "Limite de itens no lote (padrão 50)"
+// @Success      202              {object}  ReprocessBatchResponse
+// @Failure      401              {object}  ErrorResponse
+// @Failure      500              {object}  ErrorResponse
+// @Router       /v1/admin/dlq/reprocess-batch [post]
+func (h *Handler) ReprocessDLQBatch(w http.ResponseWriter, r *http.Request) {
+	var req ReprocessBatchRequest
+	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req)
+	if req.Limit <= 0 {
+		req.Limit = 50
+	}
+
+	count, err := h.adminDLQ.ReprocessBatch(r.Context(), req.Limit)
+	if err != nil {
+		h.handleDomainError(w, r, err)
+		return
+	}
+
+	writeJSON(w, http.StatusAccepted, ReprocessBatchResponse{
+		ReprocessedCount: count,
+		Message:          "failed webhooks re-enqueued into transactional outbox",
+	})
+}
+
+// RunReconciliation godoc
+// @Summary      Executar auditoria de reconciliação contábil
+// @Description  Audita se o saldo de cada conta (disponível + pendente) bate exatamente com o somatório de ledger_entries e se as partidas dobradas (DEBIT == CREDIT) estão balanceadas.
+// @Tags         Admin Ops
+// @Produce      json
+// @Param        X-Admin-API-Key  header    string  false  "API Key administrativa"
+// @Success      200              {object}  domain.ReconciliationReport
+// @Failure      401              {object}  ErrorResponse
+// @Failure      500              {object}  ErrorResponse
+// @Router       /v1/admin/reconciliation [get]
+func (h *Handler) RunReconciliation(w http.ResponseWriter, r *http.Request) {
+	if h.reconciliation == nil {
+		writeJSONError(w, http.StatusNotImplemented, "not_configured", "reconciliation service not configured")
+		return
+	}
+	report, err := h.reconciliation.RunOnce(r.Context())
+	if err != nil {
+		h.handleDomainError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, report)
 }
 
 // Healthz godoc
@@ -326,15 +527,19 @@ func (h *Handler) handleDomainError(w http.ResponseWriter, r *http.Request, err 
 		errors.Is(err, domain.ErrInvalidAmount),
 		errors.Is(err, domain.ErrInvalidEntryType),
 		errors.Is(err, domain.ErrInvalidEventID),
-		errors.Is(err, domain.ErrInvalidAccountID):
+		errors.Is(err, domain.ErrInvalidAccountID),
+		errors.Is(err, domain.ErrInvalidHoldReference):
 		writeJSONError(w, http.StatusBadRequest, "validation_error", err.Error())
 	case errors.Is(err, domain.ErrAccountNotFound),
-		errors.Is(err, domain.ErrFailedWebhookNotFound):
+		errors.Is(err, domain.ErrFailedWebhookNotFound),
+		errors.Is(err, domain.ErrHoldNotFound):
 		writeJSONError(w, http.StatusNotFound, "not_found", err.Error())
-	case errors.Is(err, domain.ErrDuplicateDocument):
-		writeJSONError(w, http.StatusConflict, "duplicate_document", err.Error())
-	case errors.Is(err, domain.ErrWebhookAlreadyReprocessed):
-		writeJSONError(w, http.StatusConflict, "already_reprocessed", err.Error())
+	case errors.Is(err, domain.ErrDuplicateDocument),
+		errors.Is(err, domain.ErrDuplicateHoldReference):
+		writeJSONError(w, http.StatusConflict, "conflict", err.Error())
+	case errors.Is(err, domain.ErrWebhookAlreadyReprocessed),
+		errors.Is(err, domain.ErrHoldNotActive):
+		writeJSONError(w, http.StatusConflict, "invalid_state", err.Error())
 	case errors.Is(err, domain.ErrInsufficientFunds):
 		writeJSONError(w, http.StatusUnprocessableEntity, "insufficient_funds", err.Error())
 	case errors.Is(err, domain.ErrAccountNotActive):
