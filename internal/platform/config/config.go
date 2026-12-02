@@ -33,9 +33,14 @@ type Config struct {
 	MySQLUser     string
 	MySQLPassword string
 	MySQLDatabase string
+	MySQLTLSMode  string
 
-	// Apache Kafka (KRaft)
+	// Apache Kafka (KRaft / AWS MSK / Confluent Cloud)
 	KafkaBrokers                  []string
+	KafkaTLSEnabled               bool
+	KafkaSASLMechanism            string
+	KafkaSASLUsername             string
+	KafkaSASLPassword             string
 	KafkaTopicPaymentSettled      string
 	KafkaTopicPaymentSettledRetry string
 	KafkaTopicPaymentSettledDLQ   string
@@ -89,8 +94,13 @@ func Load() Config {
 		MySQLUser:     getEnv("MYSQL_USER", "ledger"),
 		MySQLPassword: getEnv("MYSQL_PASSWORD", "ledger_secret"),
 		MySQLDatabase: getEnv("MYSQL_DATABASE", "embedded_ledger"),
+		MySQLTLSMode:  getEnv("MYSQL_TLS_MODE", "false"),
 
 		KafkaBrokers:                  splitCSV(getEnv("KAFKA_BROKERS", "localhost:9092")),
+		KafkaTLSEnabled:               getEnvBool("KAFKA_TLS_ENABLED", false),
+		KafkaSASLMechanism:            getEnv("KAFKA_SASL_MECHANISM", ""),
+		KafkaSASLUsername:             getEnv("KAFKA_SASL_USERNAME", ""),
+		KafkaSASLPassword:             getEnv("KAFKA_SASL_PASSWORD", ""),
 		KafkaTopicPaymentSettled:      getEnv("KAFKA_TOPIC_PAYMENT_SETTLED", "finance.payment.settled"),
 		KafkaTopicPaymentSettledRetry: getEnv("KAFKA_TOPIC_PAYMENT_SETTLED_RETRY", "finance.payment.settled.retry"),
 		KafkaTopicPaymentSettledDLQ:   getEnv("KAFKA_TOPIC_PAYMENT_SETTLED_DLQ", "finance.payment.settled.dlq"),
@@ -119,8 +129,12 @@ func Load() Config {
 }
 
 func (c Config) MySQLDSN() string {
-	return fmt.Sprintf("%s:%s@tcp(%s:%s)/%s?parseTime=true&multiStatements=true&loc=UTC&charset=utf8mb4",
+	dsn := fmt.Sprintf("%s:%s@tcp(%s:%s)/%s?parseTime=true&multiStatements=true&loc=UTC&charset=utf8mb4",
 		c.MySQLUser, c.MySQLPassword, c.MySQLHost, c.MySQLPort, c.MySQLDatabase)
+	if c.MySQLTLSMode != "" && c.MySQLTLSMode != "false" {
+		dsn += "&tls=" + c.MySQLTLSMode
+	}
+	return dsn
 }
 
 func getEnv(key, fallback string) string {

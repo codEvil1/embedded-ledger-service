@@ -52,7 +52,17 @@ func main() {
 	outboxRepo := outboundmysql.NewOutboxRepository(db)
 	failedWebhookRepo := outboundmysql.NewFailedWebhookRepository(db)
 	reconciliationRepo := outboundmysql.NewReconciliationRepository(db)
-	kafkaProducer := outboundkafka.NewProducer(cfg.KafkaBrokers)
+	kafkaSec := outboundkafka.SecurityConfig{
+		TLSEnabled:    cfg.KafkaTLSEnabled,
+		SASLMechanism: cfg.KafkaSASLMechanism,
+		SASLUsername:  cfg.KafkaSASLUsername,
+		SASLPassword:  cfg.KafkaSASLPassword,
+	}
+	kafkaProducer, err := outboundkafka.NewProducerWithSecurity(cfg.KafkaBrokers, kafkaSec)
+	if err != nil {
+		logger.Error("failed to initialize kafka producer", "error", err)
+		os.Exit(1)
+	}
 	defer kafkaProducer.Close()
 
 	erpHTTPClient := erpclient.NewHTTPClientWithOptions(erpclient.Options{
@@ -88,30 +98,40 @@ func main() {
 
 	reconciliationSvc := application.NewReconciliationService(reconciliationRepo, logger, metrics)
 
-	primaryConsumer := inboundkafka.NewConsumer(
+	primaryConsumer, err := inboundkafka.NewConsumerWithSecurity(
 		cfg.KafkaBrokers,
 		cfg.KafkaTopicPaymentSettled,
 		cfg.KafkaConsumerGroup,
+		kafkaSec,
 		deliverySvc,
 		logger,
 	)
+	if err != nil {
+		logger.Error("failed to initialize primary kafka consumer", "error", err)
+		os.Exit(1)
+	}
 	defer primaryConsumer.Close()
 
 	var retryConsumer *inboundkafka.Consumer
 	if cfg.WebhookAsyncRetry && cfg.KafkaTopicPaymentSettledRetry != "" {
-		retryConsumer = inboundkafka.NewConsumer(
+		retryConsumer, err = inboundkafka.NewConsumerWithSecurity(
 			cfg.KafkaBrokers,
 			cfg.KafkaTopicPaymentSettledRetry,
 			cfg.KafkaRetryConsumerGroup,
+			kafkaSec,
 			deliverySvc,
 			logger,
 		)
+		if err != nil {
+			logger.Error("failed to initialize retry kafka consumer", "error", err)
+			os.Exit(1)
+		}
 		defer retryConsumer.Close()
 	}
 
 	// Operational HTTP server for Prometheus metrics and worker health probes.
 	mysqlHealth := outboundmysql.NewDBHealthChecker(db)
-	kafkaHealth := outboundkafka.NewBrokerHealthChecker(cfg.KafkaBrokers)
+	kafkaHealth := outboundkafka.NewBrokerHealthCheckerWithSecurity(cfg.KafkaBrokers, kafkaSec)
 
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", promhttp.Handler())

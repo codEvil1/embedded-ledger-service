@@ -8,6 +8,7 @@ import (
 
 	kafkago "github.com/segmentio/kafka-go"
 
+	outboundkafka "github.com/bruno/embedded-ledger-service/internal/adapters/outbound/kafka"
 	"github.com/bruno/embedded-ledger-service/internal/application"
 )
 
@@ -24,10 +25,27 @@ func NewConsumer(
 	deliveryService *application.WebhookDeliveryService,
 	logger *slog.Logger,
 ) *Consumer {
+	c, _ := NewConsumerWithSecurity(brokers, topic, groupID, outboundkafka.SecurityConfig{}, deliveryService, logger)
+	return c
+}
+
+func NewConsumerWithSecurity(
+	brokers []string,
+	topic string,
+	groupID string,
+	sec outboundkafka.SecurityConfig,
+	deliveryService *application.WebhookDeliveryService,
+	logger *slog.Logger,
+) (*Consumer, error) {
+	dialer, err := outboundkafka.BuildDialer(sec)
+	if err != nil {
+		return nil, err
+	}
 	reader := kafkago.NewReader(kafkago.ReaderConfig{
 		Brokers:        brokers,
 		Topic:          topic,
 		GroupID:        groupID,
+		Dialer:         dialer,
 		MinBytes:       1,
 		MaxBytes:       10e6,
 		MaxWait:        500 * time.Millisecond,
@@ -38,7 +56,7 @@ func NewConsumer(
 		reader:          reader,
 		deliveryService: deliveryService,
 		logger:          logger,
-	}
+	}, nil
 }
 
 func (c *Consumer) Run(ctx context.Context) {

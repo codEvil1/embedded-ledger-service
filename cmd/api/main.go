@@ -67,7 +67,12 @@ func main() {
 	failedWebhookRepo := outboundmysql.NewFailedWebhookRepository(db)
 
 	mysqlHealth := outboundmysql.NewDBHealthChecker(db)
-	kafkaHealth := outboundkafka.NewBrokerHealthChecker(cfg.KafkaBrokers)
+	kafkaHealth := outboundkafka.NewBrokerHealthCheckerWithSecurity(cfg.KafkaBrokers, outboundkafka.SecurityConfig{
+		TLSEnabled:    cfg.KafkaTLSEnabled,
+		SASLMechanism: cfg.KafkaSASLMechanism,
+		SASLUsername:  cfg.KafkaSASLUsername,
+		SASLPassword:  cfg.KafkaSASLPassword,
+	})
 
 	accountSvc := application.NewAccountService(accountRepo)
 	paymentSvc := application.NewPaymentWebhookService(settlementRepo, cfg.KafkaTopicPaymentSettled, metrics)
