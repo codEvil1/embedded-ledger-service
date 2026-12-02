@@ -1,0 +1,454 @@
+basePath: /
+definitions:
+  domain.EntryType:
+    enum:
+    - CREDIT
+    - DEBIT
+    type: string
+    x-enum-varnames:
+    - EntryTypeCredit
+    - EntryTypeDebit
+  domain.FailedWebhook:
+    properties:
+      attempts:
+        type: integer
+      created_at:
+        type: string
+      event_id:
+        type: string
+      id:
+        type: string
+      last_error:
+        type: string
+      payload:
+        type: object
+      reprocessed_at:
+        type: string
+      status:
+        $ref: '#/definitions/domain.FailedWebhookStatus'
+    type: object
+  domain.FailedWebhookStatus:
+    enum:
+    - FAILED
+    - REPROCESSED
+    type: string
+    x-enum-varnames:
+    - FailedWebhookStatusFailed
+    - FailedWebhookStatusReprocessed
+  domain.LedgerEntry:
+    properties:
+      account_id:
+        type: string
+      amount_cents:
+        type: integer
+      balance_after_cents:
+        type: integer
+      created_at:
+        type: string
+      entry_type:
+        $ref: '#/definitions/domain.EntryType'
+      event_id:
+        type: string
+      id:
+        type: string
+    type: object
+  http.AccountResponse:
+    properties:
+      balance_cents:
+        example: 15000
+        type: integer
+      created_at:
+        type: string
+      document:
+        example: "12345678000199"
+        type: string
+      id:
+        example: 550e8400-e29b-41d4-a716-446655440000
+        type: string
+      merchant_name:
+        example: Loja Exemplo LTDA
+        type: string
+      status:
+        example: ACTIVE
+        type: string
+      updated_at:
+        type: string
+    type: object
+  http.BalanceResponse:
+    properties:
+      account_id:
+        example: 550e8400-e29b-41d4-a716-446655440000
+        type: string
+      balance_cents:
+        example: 15000
+        type: integer
+      merchant_name:
+        example: Loja Exemplo LTDA
+        type: string
+      status:
+        example: ACTIVE
+        type: string
+      updated_at:
+        type: string
+    type: object
+  http.CreateAccountRequest:
+    properties:
+      document:
+        example: "12345678000199"
+        type: string
+      merchant_name:
+        example: Loja Exemplo LTDA
+        type: string
+    type: object
+  http.ErrorResponse:
+    properties:
+      error:
+        example: insufficient_funds
+        type: string
+      message:
+        example: insufficient funds for debit operation
+        type: string
+    type: object
+  http.FailedWebhooksListResponse:
+    properties:
+      count:
+        type: integer
+      items:
+        items:
+          $ref: '#/definitions/domain.FailedWebhook'
+        type: array
+    type: object
+  http.HealthResponse:
+    properties:
+      dependencies:
+        additionalProperties:
+          type: string
+        type: object
+      status:
+        example: ok
+        type: string
+      timestamp:
+        type: string
+    type: object
+  http.PaymentWebhookRequest:
+    properties:
+      account_id:
+        example: 550e8400-e29b-41d4-a716-446655440000
+        type: string
+      amount_cents:
+        example: 10000
+        type: integer
+      entry_type:
+        enum:
+        - CREDIT
+        - DEBIT
+        example: CREDIT
+        type: string
+      event_id:
+        example: evt_psp_2026_0001
+        type: string
+    type: object
+  http.PaymentWebhookResponse:
+    properties:
+      already_processed:
+        example: false
+        type: boolean
+      balance_after_cents:
+        example: 10000
+        type: integer
+      entry:
+        $ref: '#/definitions/domain.LedgerEntry'
+      event_id:
+        example: evt_psp_2026_0001
+        type: string
+      status:
+        example: SETTLED
+        type: string
+    type: object
+  http.ReprocessResponse:
+    properties:
+      event_id:
+        type: string
+      id:
+        type: string
+      message:
+        example: webhook re-enqueued into transactional outbox
+        type: string
+      reprocessed_at:
+        type: string
+      status:
+        example: REPROCESSED
+        type: string
+    type: object
+  http.StatementResponse:
+    properties:
+      account_id:
+        type: string
+      balance_cents:
+        type: integer
+      entries:
+        items:
+          $ref: '#/definitions/domain.LedgerEntry'
+        type: array
+      page:
+        example: 1
+        type: integer
+      page_size:
+        example: 20
+        type: integer
+      total_items:
+        example: 1
+        type: integer
+      total_pages:
+        example: 1
+        type: integer
+    type: object
+info:
+  contact:
+    name: Embedded Finance Team
+  description: Microsserviço de Embedded Finance (Conta Digital & Webhooks) em Go
+    com Arquitetura Hexagonal, Lock Pessimista, Transactional Outbox, Apache Kafka
+    e OpenTelemetry.
+  license:
+    name: MIT
+  title: Embedded Ledger Service API
+  version: 1.0.0
+paths:
+  /healthz:
+    get:
+      description: Indica se o processo HTTP da API está ativo.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/http.HealthResponse'
+      summary: Liveness probe
+      tags:
+      - Health
+  /readyz:
+    get:
+      description: Verifica conectividade real com MySQL 8.4 e Apache Kafka antes
+        de aceitar tráfego.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/http.HealthResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/http.HealthResponse'
+      summary: Readiness probe (MySQL e Kafka)
+      tags:
+      - Health
+  /v1/accounts:
+    post:
+      consumes:
+      - application/json
+      description: Cria uma nova conta digital no Embedded Ledger com saldo inicial
+        zerado e documento único.
+      parameters:
+      - description: Dados do lojista
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/http.CreateAccountRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            $ref: '#/definitions/http.AccountResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
+      summary: Criar conta digital de lojista
+      tags:
+      - Accounts
+  /v1/accounts/{id}/balance:
+    get:
+      description: Retorna o saldo atual em centavos e o status da conta digital informada.
+      parameters:
+      - description: ID da conta (UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/http.BalanceResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
+      summary: Consultar saldo da conta digital
+      tags:
+      - Accounts
+  /v1/accounts/{id}/statement:
+    get:
+      description: Retorna os lançamentos imutáveis (CREDIT/DEBIT) da conta ordenados
+        do mais recente para o mais antigo.
+      parameters:
+      - description: ID da conta (UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Número da página (padrão 1)
+        in: query
+        name: page
+        type: integer
+      - description: Itens por página (padrão 20, máx 100)
+        in: query
+        name: page_size
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/http.StatementResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
+      summary: Consultar extrato paginado do Ledger
+      tags:
+      - Accounts
+  /v1/admin/dlq:
+    get:
+      description: Lista registros da tabela failed_webhooks para diagnóstico operacional
+        e reprocessamento.
+      parameters:
+      - description: Filtro por status (FAILED ou REPROCESSED)
+        in: query
+        name: status
+        type: string
+      - description: Limite de registros (padrão 50)
+        in: query
+        name: limit
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/http.FailedWebhooksListResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
+      summary: Listar webhooks na DLQ
+      tags:
+      - Admin DLQ
+  /v1/admin/dlq/{id}/reprocess:
+    post:
+      description: Marca o webhook falho como REPROCESSED e o reinsere atomicamente
+        na tabela outbox_events para nova publicação no Kafka.
+      parameters:
+      - description: ID do registro em failed_webhooks (UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "202":
+          description: Accepted
+          schema:
+            $ref: '#/definitions/http.ReprocessResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
+      summary: Reprocessar webhook da DLQ
+      tags:
+      - Admin DLQ
+  /v1/webhooks/payments:
+    post:
+      consumes:
+      - application/json
+      description: Processa confirmação de pagamento (CREDIT ou DEBIT) com idempotência
+        transacional, lock pessimista (FOR UPDATE) e Transactional Outbox. Eventos
+        duplicados retornam 200 OK sem alterar saldo.
+      parameters:
+      - description: 'Opcional: propaga taxa de erro (0.0 a 1.0) para o simulador
+          PHP ERP'
+        in: header
+        name: X-Simulate-Failure-Rate
+        type: string
+      - description: 'Opcional: propaga atraso em ms para o simulador PHP ERP'
+        in: header
+        name: X-Simulate-Delay-Ms
+        type: string
+      - description: Payload do evento PSP
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/http.PaymentWebhookRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/http.PaymentWebhookResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
+      summary: Receber webhook de pagamento (PSP -> Go)
+      tags:
+      - Webhooks
+swagger: "2.0"

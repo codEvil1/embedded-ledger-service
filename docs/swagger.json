@@ -1,0 +1,662 @@
+{
+    "swagger": "2.0",
+    "info": {
+        "description": "Microsserviço de Embedded Finance (Conta Digital \u0026 Webhooks) em Go com Arquitetura Hexagonal, Lock Pessimista, Transactional Outbox, Apache Kafka e OpenTelemetry.",
+        "title": "Embedded Ledger Service API",
+        "contact": {
+            "name": "Embedded Finance Team"
+        },
+        "license": {
+            "name": "MIT"
+        },
+        "version": "1.0.0"
+    },
+    "basePath": "/",
+    "paths": {
+        "/healthz": {
+            "get": {
+                "description": "Indica se o processo HTTP da API está ativo.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Health"
+                ],
+                "summary": "Liveness probe",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/http.HealthResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/readyz": {
+            "get": {
+                "description": "Verifica conectividade real com MySQL 8.4 e Apache Kafka antes de aceitar tráfego.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Health"
+                ],
+                "summary": "Readiness probe (MySQL e Kafka)",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/http.HealthResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/http.HealthResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/accounts": {
+            "post": {
+                "description": "Cria uma nova conta digital no Embedded Ledger com saldo inicial zerado e documento único.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Accounts"
+                ],
+                "summary": "Criar conta digital de lojista",
+                "parameters": [
+                    {
+                        "description": "Dados do lojista",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/http.CreateAccountRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "Created",
+                        "schema": {
+                            "$ref": "#/definitions/http.AccountResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/http.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/http.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/http.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/accounts/{id}/balance": {
+            "get": {
+                "description": "Retorna o saldo atual em centavos e o status da conta digital informada.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Accounts"
+                ],
+                "summary": "Consultar saldo da conta digital",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "ID da conta (UUID)",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/http.BalanceResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/http.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/http.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/accounts/{id}/statement": {
+            "get": {
+                "description": "Retorna os lançamentos imutáveis (CREDIT/DEBIT) da conta ordenados do mais recente para o mais antigo.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Accounts"
+                ],
+                "summary": "Consultar extrato paginado do Ledger",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "ID da conta (UUID)",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Número da página (padrão 1)",
+                        "name": "page",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Itens por página (padrão 20, máx 100)",
+                        "name": "page_size",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/http.StatementResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/http.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/http.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/admin/dlq": {
+            "get": {
+                "description": "Lista registros da tabela failed_webhooks para diagnóstico operacional e reprocessamento.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Admin DLQ"
+                ],
+                "summary": "Listar webhooks na DLQ",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Filtro por status (FAILED ou REPROCESSED)",
+                        "name": "status",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Limite de registros (padrão 50)",
+                        "name": "limit",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/http.FailedWebhooksListResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/http.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/admin/dlq/{id}/reprocess": {
+            "post": {
+                "description": "Marca o webhook falho como REPROCESSED e o reinsere atomicamente na tabela outbox_events para nova publicação no Kafka.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Admin DLQ"
+                ],
+                "summary": "Reprocessar webhook da DLQ",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "ID do registro em failed_webhooks (UUID)",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "202": {
+                        "description": "Accepted",
+                        "schema": {
+                            "$ref": "#/definitions/http.ReprocessResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/http.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/http.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/http.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/webhooks/payments": {
+            "post": {
+                "description": "Processa confirmação de pagamento (CREDIT ou DEBIT) com idempotência transacional, lock pessimista (FOR UPDATE) e Transactional Outbox. Eventos duplicados retornam 200 OK sem alterar saldo.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Webhooks"
+                ],
+                "summary": "Receber webhook de pagamento (PSP -\u003e Go)",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Opcional: propaga taxa de erro (0.0 a 1.0) para o simulador PHP ERP",
+                        "name": "X-Simulate-Failure-Rate",
+                        "in": "header"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Opcional: propaga atraso em ms para o simulador PHP ERP",
+                        "name": "X-Simulate-Delay-Ms",
+                        "in": "header"
+                    },
+                    {
+                        "description": "Payload do evento PSP",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/http.PaymentWebhookRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/http.PaymentWebhookResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/http.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/http.ErrorResponse"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/http.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/http.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        }
+    },
+    "definitions": {
+        "domain.EntryType": {
+            "type": "string",
+            "enum": [
+                "CREDIT",
+                "DEBIT"
+            ],
+            "x-enum-varnames": [
+                "EntryTypeCredit",
+                "EntryTypeDebit"
+            ]
+        },
+        "domain.FailedWebhook": {
+            "type": "object",
+            "properties": {
+                "attempts": {
+                    "type": "integer"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "event_id": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "last_error": {
+                    "type": "string"
+                },
+                "payload": {
+                    "type": "object"
+                },
+                "reprocessed_at": {
+                    "type": "string"
+                },
+                "status": {
+                    "$ref": "#/definitions/domain.FailedWebhookStatus"
+                }
+            }
+        },
+        "domain.FailedWebhookStatus": {
+            "type": "string",
+            "enum": [
+                "FAILED",
+                "REPROCESSED"
+            ],
+            "x-enum-varnames": [
+                "FailedWebhookStatusFailed",
+                "FailedWebhookStatusReprocessed"
+            ]
+        },
+        "domain.LedgerEntry": {
+            "type": "object",
+            "properties": {
+                "account_id": {
+                    "type": "string"
+                },
+                "amount_cents": {
+                    "type": "integer"
+                },
+                "balance_after_cents": {
+                    "type": "integer"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "entry_type": {
+                    "$ref": "#/definitions/domain.EntryType"
+                },
+                "event_id": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                }
+            }
+        },
+        "http.AccountResponse": {
+            "type": "object",
+            "properties": {
+                "balance_cents": {
+                    "type": "integer",
+                    "example": 15000
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "document": {
+                    "type": "string",
+                    "example": "12345678000199"
+                },
+                "id": {
+                    "type": "string",
+                    "example": "550e8400-e29b-41d4-a716-446655440000"
+                },
+                "merchant_name": {
+                    "type": "string",
+                    "example": "Loja Exemplo LTDA"
+                },
+                "status": {
+                    "type": "string",
+                    "example": "ACTIVE"
+                },
+                "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "http.BalanceResponse": {
+            "type": "object",
+            "properties": {
+                "account_id": {
+                    "type": "string",
+                    "example": "550e8400-e29b-41d4-a716-446655440000"
+                },
+                "balance_cents": {
+                    "type": "integer",
+                    "example": 15000
+                },
+                "merchant_name": {
+                    "type": "string",
+                    "example": "Loja Exemplo LTDA"
+                },
+                "status": {
+                    "type": "string",
+                    "example": "ACTIVE"
+                },
+                "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "http.CreateAccountRequest": {
+            "type": "object",
+            "properties": {
+                "document": {
+                    "type": "string",
+                    "example": "12345678000199"
+                },
+                "merchant_name": {
+                    "type": "string",
+                    "example": "Loja Exemplo LTDA"
+                }
+            }
+        },
+        "http.ErrorResponse": {
+            "type": "object",
+            "properties": {
+                "error": {
+                    "type": "string",
+                    "example": "insufficient_funds"
+                },
+                "message": {
+                    "type": "string",
+                    "example": "insufficient funds for debit operation"
+                }
+            }
+        },
+        "http.FailedWebhooksListResponse": {
+            "type": "object",
+            "properties": {
+                "count": {
+                    "type": "integer"
+                },
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/domain.FailedWebhook"
+                    }
+                }
+            }
+        },
+        "http.HealthResponse": {
+            "type": "object",
+            "properties": {
+                "dependencies": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "status": {
+                    "type": "string",
+                    "example": "ok"
+                },
+                "timestamp": {
+                    "type": "string"
+                }
+            }
+        },
+        "http.PaymentWebhookRequest": {
+            "type": "object",
+            "properties": {
+                "account_id": {
+                    "type": "string",
+                    "example": "550e8400-e29b-41d4-a716-446655440000"
+                },
+                "amount_cents": {
+                    "type": "integer",
+                    "example": 10000
+                },
+                "entry_type": {
+                    "type": "string",
+                    "enum": [
+                        "CREDIT",
+                        "DEBIT"
+                    ],
+                    "example": "CREDIT"
+                },
+                "event_id": {
+                    "type": "string",
+                    "example": "evt_psp_2026_0001"
+                }
+            }
+        },
+        "http.PaymentWebhookResponse": {
+            "type": "object",
+            "properties": {
+                "already_processed": {
+                    "type": "boolean",
+                    "example": false
+                },
+                "balance_after_cents": {
+                    "type": "integer",
+                    "example": 10000
+                },
+                "entry": {
+                    "$ref": "#/definitions/domain.LedgerEntry"
+                },
+                "event_id": {
+                    "type": "string",
+                    "example": "evt_psp_2026_0001"
+                },
+                "status": {
+                    "type": "string",
+                    "example": "SETTLED"
+                }
+            }
+        },
+        "http.ReprocessResponse": {
+            "type": "object",
+            "properties": {
+                "event_id": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "message": {
+                    "type": "string",
+                    "example": "webhook re-enqueued into transactional outbox"
+                },
+                "reprocessed_at": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string",
+                    "example": "REPROCESSED"
+                }
+            }
+        },
+        "http.StatementResponse": {
+            "type": "object",
+            "properties": {
+                "account_id": {
+                    "type": "string"
+                },
+                "balance_cents": {
+                    "type": "integer"
+                },
+                "entries": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/domain.LedgerEntry"
+                    }
+                },
+                "page": {
+                    "type": "integer",
+                    "example": 1
+                },
+                "page_size": {
+                    "type": "integer",
+                    "example": 20
+                },
+                "total_items": {
+                    "type": "integer",
+                    "example": 1
+                },
+                "total_pages": {
+                    "type": "integer",
+                    "example": 1
+                }
+            }
+        }
+    }
+}
