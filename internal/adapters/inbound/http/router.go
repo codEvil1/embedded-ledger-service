@@ -41,6 +41,7 @@ func NewRouterWithOptions(h *Handler, metrics *observability.Metrics, logger *sl
 		r.Use(rl.Middleware(true))
 	}
 
+	r.Get("/", h.DeveloperPortal)
 	r.Get("/healthz", h.Healthz)
 	r.Get("/readyz", h.Readyz)
 	r.Handle("/metrics", promhttp.Handler())
