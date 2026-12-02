@@ -1,0 +1,61 @@
+services:
+  api:
+    image: ghcr.io/${GHCR_OWNER:-bruno}/embedded-ledger-api:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    env_file:
+      - ../../.env
+    environment:
+      APP_ENV: production
+      RUN_MIGRATIONS: "true"
+      MIGRATIONS_PATH: file:///app/migrations
+    ports:
+      - "8080:8080"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  worker:
+    image: ghcr.io/${GHCR_OWNER:-bruno}/embedded-ledger-worker:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    env_file:
+      - ../../.env
+    environment:
+      APP_ENV: production
+    ports:
+      - "8081:8081"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  legacy-erp:
+    image: ghcr.io/${GHCR_OWNER:-bruno}/embedded-ledger-legacy-erp:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    environment:
+      SIMULATE_FAILURE_RATE: ${SIMULATE_FAILURE_RATE:-0.0}
+      SIMULATE_DELAY_MS: ${SIMULATE_DELAY_MS:-0}
+    ports:
+      - "8090:8090"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

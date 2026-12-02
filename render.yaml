@@ -1,0 +1,74 @@
+services:
+  - type: web
+    name: embedded-ledger-api
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    dockerCommand: ""
+    plan: starter
+    healthCheckPath: /healthz
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: API_PORT
+        value: "8080"
+      - key: RUN_MIGRATIONS
+        value: "true"
+      - key: MIGRATIONS_PATH
+        value: file:///app/migrations
+      - key: MYSQL_HOST
+        sync: false
+      - key: MYSQL_PORT
+        value: "3306"
+      - key: MYSQL_USER
+        sync: false
+      - key: MYSQL_PASSWORD
+        sync: false
+      - key: MYSQL_DATABASE
+        value: embedded_ledger
+      - key: KAFKA_BROKERS
+        sync: false
+      - key: OTEL_ENABLED
+        value: "false"
+
+  - type: worker
+    name: embedded-ledger-worker
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    plan: starter
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: MYSQL_HOST
+        sync: false
+      - key: MYSQL_PORT
+        value: "3306"
+      - key: MYSQL_USER
+        sync: false
+      - key: MYSQL_PASSWORD
+        sync: false
+      - key: MYSQL_DATABASE
+        value: embedded_ledger
+      - key: KAFKA_BROKERS
+        sync: false
+      - key: ERP_WEBHOOK_URL
+        fromService:
+          type: web
+          name: legacy-erp-php
+          envVarKey: RENDER_EXTERNAL_URL
+      - key: WEBHOOK_MAX_ATTEMPTS
+        value: "3"
+
+  - type: web
+    name: legacy-erp-php
+    runtime: docker
+    dockerfilePath: ./legacy-erp-php/Dockerfile
+    dockerContext: ./legacy-erp-php
+    plan: starter
+    healthCheckPath: /erp/health
+    envVars:
+      - key: SIMULATE_FAILURE_RATE
+        value: "0.0"
+      - key: SIMULATE_DELAY_MS
+        value: "0"

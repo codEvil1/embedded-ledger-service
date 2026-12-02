@@ -1,0 +1,115 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+jobs:
+  go-unit-and-lint:
+    name: Go Vet, Lint & Unit Tests (-race)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: true
+
+      - name: Verify dependencies
+        run: go mod verify
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run unit tests with race detector
+        run: go test -race -v -coverprofile=coverage.out ./...
+
+      - name: Upload coverage artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-coverage
+          path: coverage.out
+
+  go-integration-mysql:
+    name: Integration & Concurrency Tests (MySQL 8.4 + -race)
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: root_secret
+          MYSQL_DATABASE: embedded_ledger_test
+          MYSQL_USER: ledger
+          MYSQL_PASSWORD: ledger_secret
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uledger -pledger_secret --silent"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: true
+
+      - name: Run integration tests against real MySQL 8.4 with -race
+        env:
+          TEST_MYSQL_DSN: "ledger:ledger_secret@tcp(127.0.0.1:3306)/embedded_ledger_test?parseTime=true&multiStatements=true&loc=UTC&charset=utf8mb4"
+        run: go test -race -tags=integration -v -count=1 ./...
+
+  php-lint:
+    name: PHP 8.3 Legacy ERP Syntax Check
+    runs-on: ubuntu-latest
+    container:
+      image: php:8.3-cli-alpine
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Lint PHP simulator
+        run: php -l legacy-erp-php/public/index.php
+
+  docker-build-check:
+    name: Validate Multi-Stage Docker Builds
+    runs-on: ubuntu-latest
+    needs: [go-unit-and-lint, php-lint]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build API image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: api
+          push: false
+          tags: embedded-ledger-api:ci
+
+      - name: Build Worker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: worker
+          push: false
+          tags: embedded-ledger-worker:ci
+
+      - name: Build Legacy ERP PHP image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./legacy-erp-php
+          push: false
+          tags: embedded-ledger-legacy-erp:ci

@@ -1,0 +1,12 @@
+.git
+.github
+bin/
+*.exe
+*.out
+coverage.*
+legacy-erp-php/
+deploy/
+docs/adr/
+README.md
+Makefile
+scripts/
