@@ -1,62 +1,62 @@
-# Guia de Deploy em Nuvem — Embedded Ledger Service
+# Guia de Deploy em Nuvem — Padrão Bling / LWSA (AWS + Render + Railway)
 
-Este projeto foi construído com Dockerfiles **multi-stage non-root** (UID `10001`), health checks reais (`/healthz` e `/readyz`), graceful shutdown (`SIGINT`/`SIGTERM`) e pipelines de CI/CD prontos para nuvem.
-
-## 1. Imagens Docker Disponíveis
-
-O `Dockerfile` na raiz suporta 3 targets independentes:
-
-| Target | Binário | Porta | Uso |
-|---|---|---|---|
-| `api` | `/app/api` | `8080` | API REST + Swagger + `/metrics` + Migrations automáticas |
-| `worker` | `/app/worker` | `8081` | Outbox Relay + Kafka Consumer + `/metrics` |
-| `migrate` | `/app/migrate` | — | Job pontual de migrations (`-direction=up/down/version`) |
-
-E o simulador legado em `legacy-erp-php/Dockerfile`:
-- Porta `8090`, PHP 8.3 CLI Alpine non-root com `PHP_CLI_SERVER_WORKERS=4`.
-
-No GitHub Actions (`.github/workflows/cd.yml`), cada push na `main` ou tag `v*.*.*` publica automaticamente as imagens no **GitHub Container Registry (`ghcr.io`)**.
+Este projeto foi arquitetado para espelhar a operação real de **Embedded Finance (Conta Digital)** do **Bling (LWSA)**: desidratação de ERP legado PHP 8 para microsserviços Go na nuvem, com **MySQL 8.4 (TLS)**, **Apache Kafka (TLS + SASL/SCRAM)**, **Developer Portal (`/`)**, **Swagger UI (`/swagger/index.html`)** e **Observabilidade**.
 
 ---
 
-## 2. Deploy no Render (Blueprint `render.yaml`)
+## Opção 1 — AWS em Produção (Como o Bling opera hoje) — Terraform
 
-O arquivo [`render.yaml`](../render.yaml) na raiz configura os três serviços (`embedded-ledger-api`, `embedded-ledger-worker`, `legacy-erp-php`).
+A pasta [`deploy/terraform/aws/`](../deploy/terraform/aws/) provisiona a arquitetura completa na região `sa-east-1` (São Paulo):
+- **VPC** com subnets públicas (ALB) e privadas (RDS + MSK)
+- **Application Load Balancer (ALB)** com health check real em `GET /readyz`
+- **Amazon ECS Fargate** rodando os containers non-root do `ghcr.io` com **Auto Scaling** por CPU (65%)
+- **Amazon RDS MySQL 8.4** criptografado com backup automático (Multi-AZ em produção)
+- **Amazon MSK Serverless (Apache Kafka)** gerenciado
+- **CloudWatch Logs + Container Insights**
 
-1. Provisione um banco **MySQL 8.4** gerenciado (ex.: PlanetScale, Aiven, AWS RDS ou Railway MySQL) e um broker **Kafka** (ex.: Confluent Cloud, Upstash Kafka ou Aiven Kafka).
-2. No painel do Render, clique em **New -> Blueprint** e conecte o repositório.
-3. Preencha as variáveis secretas (`sync: false`):
-   - `MYSQL_HOST`, `MYSQL_USER`, `MYSQL_PASSWORD`
-   - `KAFKA_BROKERS`
-4. (Opcional) Copie o **Deploy Hook URL** do Render e salve em `Settings -> Secrets -> Actions -> RENDER_DEPLOY_HOOK_URL` no GitHub para deploy contínuo automático após o build no `cd.yml`.
+```bash
+cd deploy/terraform/aws
+terraform init
+terraform plan -var="mysql_password=SUA_SENHA_FORTE"
+terraform apply -var="mysql_password=SUA_SENHA_FORTE"
+```
 
----
-
-## 3. Deploy no Railway (`railway.toml`)
-
-1. Crie um novo projeto no Railway e adicione um serviço **MySQL 8** (ou externo) + **Kafka**.
-2. Conecte o repositório criando dois serviços apontando para o mesmo repo:
-   - **API:** `railway.toml` padrão (`target: api`), porta `8080`, healthcheck `/healthz`.
-   - **Worker:** Override de Build Target para `worker` (ou Dockerfile target `worker`).
-   - **Legacy ERP:** Root directory `legacy-erp-php`.
-3. Configure as variáveis de ambiente seguindo [`.env.example`](../.env.example).
+Ao final, o Terraform imprime `alb_public_url` e `swagger_url` prontos para acesso.
 
 ---
 
-## 4. Deploy em AWS EC2 / VPS (Docker Compose de Produção)
+## Opção 2 — Deixar Online Hoje (Render + Aiven MySQL + Upstash/Confluent Kafka)
 
-1. Na instância EC2 (Ubuntu 24.04 + Docker Engine + Docker Compose v2):
-   ```bash
-   git clone <seu-repo> embedded-ledger-service
-   cd embedded-ledger-service
-   cp .env.example .env
-   # Edite .env apontando MYSQL_HOST para RDS MySQL 8.4 e KAFKA_BROKERS para MSK/Confluent
-   ```
-2. Autentique no GHCR (se o repositório for privado) e suba os containers de produção com limites de CPU/RAM e rotação de logs:
-   ```bash
-   export GHCR_OWNER=seu-usuario-github
-   export IMAGE_TAG=latest
-   docker compose -f deploy/cloud/docker-compose.prod.yml pull
-   docker compose -f deploy/cloud/docker-compose.prod.yml up -d
-   ```
-3. Coloque um **Application Load Balancer (ALB)** ou **Nginx/Caddy** com TLS na frente da porta `8080`, configurando o Target Group health check em `GET /readyz`.
+O arquivo [`render.yaml`](../render.yaml) usa os Dockerfiles dedicados [`build/Dockerfile.api`](../build/Dockerfile.api), [`build/Dockerfile.worker`](../build/Dockerfile.worker) e [`legacy-erp-php/Dockerfile`](../legacy-erp-php/Dockerfile).
+
+1. Crie um **MySQL 8** gratuito/gerenciado (ex.: **Aiven Free MySQL** ou **Railway MySQL**).
+2. Crie um **Kafka** gerenciado com SASL/SCRAM + TLS (ex.: **Confluent Cloud Free Tier** ou **Upstash Kafka**) e crie os tópicos:
+   - `finance.payment.settled`
+   - `finance.payment.settled.retry`
+   - `finance.payment.settled.dlq`
+3. No [Render](https://dashboard.render.com), clique em **New -> Blueprint**, selecione `codEvil1/embedded-ledger-service` e preencha as variáveis secretas (`MYSQL_*`, `KAFKA_*`, `ERP_WEBHOOK_HMAC_SECRET`).
+4. Assim que subir, acesse a URL pública gerada pelo Render:
+   - **`/`** -> Developer Portal com links diretos
+   - **`/swagger/index.html`** -> Swagger interativo
+
+---
+
+## Opção 3 — Railway (Deploy em 2 minutos)
+
+1. Crie um projeto no [Railway](https://railway.app) -> **Deploy from GitHub Repo** (`codEvil1/embedded-ledger-service`).
+2. Adicione um plugin **MySQL** no mesmo projeto Railway e conecte um broker Kafka (Confluent/Upstash).
+3. Aponte o serviço API para `build/Dockerfile.api` (porta `8080`, healthcheck `/healthz`) e o serviço Worker para `build/Dockerfile.worker`.
+
+---
+
+## Opção 4 — Expor seu Docker Local em 10 segundos (URL HTTPS pública para Demo/Entrevista)
+
+Quer mostrar sua stack local rodando (API + Swagger + Grafana + Jaeger + PHP 8) com uma URL pública HTTPS **agora mesmo sem gastar nada**?
+
+```powershell
+# Instala o Cloudflare Tunnel (se ainda não tiver)
+winget install --id Cloudflare.cloudflared
+
+# Gera uma URL pública https://xxxx.trycloudflare.com apontando para sua API local:
+cloudflared tunnel --url http://localhost:8088
+```
