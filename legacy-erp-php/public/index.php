@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 
+$startTime = microtime(true);
 header('Content-Type: application/json; charset=utf-8');
 
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
@@ -31,6 +32,7 @@ if ($method === 'GET' && ($uri === '/erp/health' || $uri === '/healthz')) {
         'status' => 'ok',
         'service' => 'legacy-erp-php',
         'php_version' => PHP_VERSION,
+        'hmac_verification' => (getenv('ERP_WEBHOOK_HMAC_SECRET') ?: '') !== '' ? 'enabled' : 'disabled',
         'timestamp' => gmdate('Y-m-d\TH:i:s\Z'),
     ]);
     exit;
@@ -58,6 +60,41 @@ if ($method === 'GET' && $uri === '/erp/events') {
 
 if ($method === 'POST' && $uri === '/erp/webhooks/payment') {
     $traceparent = getHeaderValue('Traceparent') ?? '';
+    if ($traceparent !== '') {
+        header('X-Trace-Parent: ' . $traceparent);
+    }
+
+    $rawBody = file_get_contents('php://input') ?: '';
+
+    // Verify HMAC-SHA256 signature if ERP_WEBHOOK_HMAC_SECRET is configured.
+    $hmacSecret = getenv('ERP_WEBHOOK_HMAC_SECRET') ?: '';
+    $hmacVerified = false;
+    if ($hmacSecret !== '') {
+        $sigHeader = getHeaderValue('X-Signature-HMAC-SHA256') ?? '';
+        $tsHeader = getHeaderValue('X-Webhook-Timestamp') ?? '';
+        $sigClean = str_starts_with($sigHeader, 'sha256=') ? substr($sigHeader, 7) : $sigHeader;
+
+        if ($sigClean === '' || $tsHeader === '' || !ctype_digit($tsHeader)) {
+            logJson('warn', 'missing or malformed HMAC headers', ['traceparent' => $traceparent]);
+            http_response_code(401);
+            echo json_encode(['error' => 'invalid_signature', 'message' => 'Missing HMAC signature or timestamp']);
+            exit;
+        }
+        if (abs(time() - (int)$tsHeader) > 300) {
+            logJson('warn', 'expired webhook HMAC timestamp', ['traceparent' => $traceparent]);
+            http_response_code(401);
+            echo json_encode(['error' => 'timestamp_expired', 'message' => 'Webhook timestamp outside 5m replay window']);
+            exit;
+        }
+        $expected = hash_hmac('sha256', $tsHeader . '.' . $rawBody, $hmacSecret);
+        if (!hash_equals($expected, strtolower($sigClean))) {
+            logJson('warn', 'HMAC signature mismatch', ['traceparent' => $traceparent]);
+            http_response_code(401);
+            echo json_encode(['error' => 'invalid_signature', 'message' => 'HMAC signature verification failed']);
+            exit;
+        }
+        $hmacVerified = true;
+    }
 
     $rawFailureRate = getHeaderValue('X-Simulate-Failure-Rate') ?? (getenv('SIMULATE_FAILURE_RATE') ?: '0');
     $rawDelayMs = getHeaderValue('X-Simulate-Delay-Ms') ?? (getenv('SIMULATE_DELAY_MS') ?: '0');
@@ -65,9 +102,7 @@ if ($method === 'POST' && $uri === '/erp/webhooks/payment') {
     $failureRate = max(0.0, min(1.0, (float)$rawFailureRate));
     $delayMs = max(0, min(30000, (int)$rawDelayMs));
 
-    $rawBody = file_get_contents('php://input') ?: '';
     $payload = json_decode($rawBody, true);
-
     if (!is_array($payload)) {
         logJson('warn', 'invalid webhook json payload', ['traceparent' => $traceparent]);
         http_response_code(400);
@@ -97,6 +132,7 @@ if ($method === 'POST' && $uri === '/erp/webhooks/payment') {
             'account_id' => $accountId,
             'failure_rate' => $failureRate,
             'roll' => round($roll, 4),
+            'duration_ms' => round((microtime(true) - $startTime) * 1000, 2),
             'traceparent' => $traceparent,
         ]);
         http_response_code(500);
@@ -109,9 +145,12 @@ if ($method === 'POST' && $uri === '/erp/webhooks/payment') {
     }
 
     $erpReference = 'ERP-' . strtoupper(bin2hex(random_bytes(6)));
+    $durationMs = round((microtime(true) - $startTime) * 1000, 2);
     $record = [
         'erp_reference' => $erpReference,
         'received_at' => gmdate('Y-m-d\TH:i:s\Z'),
+        'hmac_verified' => $hmacVerified,
+        'duration_ms' => $durationMs,
         'traceparent' => $traceparent,
         'event_id' => $eventId,
         'account_id' => $accountId,
@@ -126,6 +165,8 @@ if ($method === 'POST' && $uri === '/erp/webhooks/payment') {
         'event_id' => $eventId,
         'account_id' => $accountId,
         'erp_reference' => $erpReference,
+        'hmac_verified' => $hmacVerified,
+        'duration_ms' => $durationMs,
         'traceparent' => $traceparent,
     ]);
 
@@ -133,6 +174,7 @@ if ($method === 'POST' && $uri === '/erp/webhooks/payment') {
     echo json_encode([
         'status' => 'accepted',
         'erp_reference' => $erpReference,
+        'hmac_verified' => $hmacVerified,
         'event_id' => $eventId,
         'received_at' => $record['received_at'],
     ]);
