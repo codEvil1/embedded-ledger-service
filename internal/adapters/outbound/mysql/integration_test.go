@@ -48,7 +48,7 @@ func openTestDB(t *testing.T) *sql.DB {
 	}
 
 	// Clean tables for deterministic test isolation.
-	for _, tbl := range []string{"failed_webhooks", "outbox_events", "processed_events", "ledger_entries", "accounts"} {
+	for _, tbl := range []string{"account_holds", "double_entry_postings", "failed_webhooks", "outbox_events", "processed_events", "ledger_entries", "accounts"} {
 		if _, err := db.ExecContext(ctx, "DELETE FROM "+tbl); err != nil {
 			t.Fatalf("clean table %s: %v", tbl, err)
 		}
@@ -361,5 +361,91 @@ func TestFailedWebhookReprocessIntegration(t *testing.T) {
 	}
 	if len(decoded.SimulationHeaders) != 0 {
 		t.Fatalf("expected simulation headers cleared on reprocess, got %+v", decoded.SimulationHeaders)
+	}
+}
+
+// TestHoldsDoubleEntryAndReconciliation validates balance holds (create/capture/release),
+// balanced double-entry postings, batch DLQ reprocessing, and zero reconciliation discrepancies.
+func TestHoldsDoubleEntryAndReconciliation(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+
+	accountRepo := outboundmysql.NewAccountRepository(db)
+	settlementRepo := outboundmysql.NewLedgerSettlementRepository(db)
+	holdRepo := outboundmysql.NewHoldRepository(db)
+	reconcileRepo := outboundmysql.NewReconciliationRepository(db)
+	failedRepo := outboundmysql.NewFailedWebhookRepository(db)
+
+	acc, _ := domain.NewAccount("Fintech Hold Store", "55666777000188")
+	if err := accountRepo.Create(ctx, acc); err != nil {
+		t.Fatalf("create account: %v", err)
+	}
+
+	// Credit 10,000 cents.
+	_, err := settlementRepo.SettlePayment(ctx, domain.PaymentWebhookCommand{
+		EventID:     "evt-hold-seed",
+		AccountID:   acc.ID,
+		EntryType:   domain.EntryTypeCredit,
+		AmountCents: 10000,
+		PayloadHash: "1111111111111111111111111111111111111111111111111111111111111111",
+		Topic:       "finance.payment.settled",
+	})
+	if err != nil {
+		t.Fatalf("seed credit: %v", err)
+	}
+
+	// Create two holds: 3,000 (to capture) and 2,000 (to release).
+	h1, err := holdRepo.CreateHold(ctx, acc.ID, "ref-hold-capture", 3000, "Pix payout")
+	if err != nil {
+		t.Fatalf("create hold 1: %v", err)
+	}
+	h2, err := holdRepo.CreateHold(ctx, acc.ID, "ref-hold-release", 2000, "Card pre-auth")
+	if err != nil {
+		t.Fatalf("create hold 2: %v", err)
+	}
+
+	midAcc, _ := accountRepo.GetByID(ctx, acc.ID)
+	if midAcc.BalanceCents != 5000 || midAcc.PendingCents != 5000 {
+		t.Fatalf("expected available=5000 pending=5000, got avail=%d pending=%d", midAcc.BalanceCents, midAcc.PendingCents)
+	}
+
+	if _, err := holdRepo.CaptureHold(ctx, acc.ID, h1.ID, "finance.payment.settled", nil); err != nil {
+		t.Fatalf("capture hold 1: %v", err)
+	}
+	if _, err := holdRepo.ReleaseHold(ctx, acc.ID, h2.ID); err != nil {
+		t.Fatalf("release hold 2: %v", err)
+	}
+
+	finalAcc, _ := accountRepo.GetByID(ctx, acc.ID)
+	if finalAcc.BalanceCents != 7000 || finalAcc.PendingCents != 0 {
+		t.Fatalf("expected final available=7000 pending=0, got avail=%d pending=%d", finalAcc.BalanceCents, finalAcc.PendingCents)
+	}
+
+	// Automated Reconciliation must confirm 0 discrepancies and balanced double-entry postings.
+	report, err := reconcileRepo.RunReconciliation(ctx)
+	if err != nil {
+		t.Fatalf("run reconciliation: %v", err)
+	}
+	if !report.Healthy || !report.DoubleEntryBalanced || len(report.AccountDiscrepancies) != 0 {
+		t.Fatalf("expected healthy balanced reconciliation, got %+v", report)
+	}
+	if report.TotalDoubleEntryDebit == 0 || report.TotalDoubleEntryDebit != report.TotalDoubleEntryCredit {
+		t.Fatalf("expected non-zero balanced double-entry totals, got debit=%d credit=%d",
+			report.TotalDoubleEntryDebit, report.TotalDoubleEntryCredit)
+	}
+
+	// Batch DLQ Reprocess test.
+	for i := 0; i < 3; i++ {
+		_ = failedRepo.Create(ctx, &domain.FailedWebhook{
+			EventID:   fmt.Sprintf("evt-batch-%d", i),
+			Payload:   json.RawMessage(`{"event_id":"evt-batch"}`),
+			LastError: "timeout",
+			Attempts:  3,
+			Status:    domain.FailedWebhookStatusFailed,
+		})
+	}
+	n, err := failedRepo.ReprocessBatch(ctx, 10, "finance.payment.settled", nil)
+	if err != nil || n != 3 {
+		t.Fatalf("expected 3 batch reprocessed webhooks, got n=%d err=%v", n, err)
 	}
 }

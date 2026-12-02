@@ -21,6 +21,7 @@ type Account struct {
 	MerchantName string        `json:"merchant_name"`
 	Document     string        `json:"document"`
 	BalanceCents int64         `json:"balance_cents"`
+	PendingCents int64         `json:"pending_cents"`
 	Status       AccountStatus `json:"status"`
 	CreatedAt    time.Time     `json:"created_at"`
 	UpdatedAt    time.Time     `json:"updated_at"`

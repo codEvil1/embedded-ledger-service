@@ -15,4 +15,8 @@ var (
 	ErrAccountNotActive          = errors.New("account is not active")
 	ErrFailedWebhookNotFound     = errors.New("failed webhook not found")
 	ErrWebhookAlreadyReprocessed = errors.New("failed webhook has already been reprocessed")
+	ErrHoldNotFound              = errors.New("balance hold not found")
+	ErrHoldNotActive             = errors.New("balance hold is no longer active")
+	ErrDuplicateHoldReference    = errors.New("hold reference_id already exists")
+	ErrInvalidHoldReference      = errors.New("hold reference_id is required")
 )

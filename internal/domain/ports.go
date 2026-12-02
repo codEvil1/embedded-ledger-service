@@ -3,6 +3,7 @@ package domain
 import (
 	"context"
 	"encoding/json"
+	"time"
 )
 
 // PaymentWebhookCommand is the input to settle a payment from a PSP webhook.
@@ -32,14 +33,28 @@ type AccountRepository interface {
 
 type LedgerSettlementRepository interface {
 	// SettlePayment executes idempotency check, pessimistic lock on account,
-	// balance update, ledger entry insertion, and outbox event creation in a single ACID transaction.
+	// balance update, ledger entry insertion, balanced double-entry postings,
+	// and outbox event creation in a single ACID transaction.
 	SettlePayment(ctx context.Context, cmd PaymentWebhookCommand) (*SettlementResult, error)
+}
+
+type HoldRepository interface {
+	CreateHold(ctx context.Context, accountID, referenceID string, amountCents int64, reason string) (*AccountHold, error)
+	CaptureHold(ctx context.Context, accountID, holdID, topic string, traceContext map[string]string) (*AccountHold, error)
+	ReleaseHold(ctx context.Context, accountID, holdID string) (*AccountHold, error)
+	ListHolds(ctx context.Context, accountID string) ([]AccountHold, error)
+}
+
+type ReconciliationRepository interface {
+	RunReconciliation(ctx context.Context) (*ReconciliationReport, error)
 }
 
 type OutboxRepository interface {
 	// ProcessPendingBatch selects PENDING outbox rows using SELECT ... FOR UPDATE SKIP LOCKED,
 	// invokes publishFn for each event, and marks successfully published events as PUBLISHED within the transaction.
 	ProcessPendingBatch(ctx context.Context, batchSize int, publishFn func(ctx context.Context, evt OutboxEvent) error) (int, error)
+	GetStats(ctx context.Context) (OutboxStats, error)
+	CleanPublishedOlderThan(ctx context.Context, cutoff time.Time, limit int) (int64, error)
 }
 
 type FailedWebhookRepository interface {
@@ -47,6 +62,8 @@ type FailedWebhookRepository interface {
 	List(ctx context.Context, status string, limit int) ([]FailedWebhook, error)
 	// Reprocess atomically marks a failed webhook as REPROCESSED and enqueues a new outbox event.
 	Reprocess(ctx context.Context, id, topic string, traceContext map[string]string) (*FailedWebhook, error)
+	// ReprocessBatch atomically re-enqueues up to limit FAILED webhooks into outbox_events.
+	ReprocessBatch(ctx context.Context, limit int, topic string, traceContext map[string]string) (int, error)
 }
 
 type EventPublisher interface {

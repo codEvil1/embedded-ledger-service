@@ -40,3 +40,15 @@ func (s *AdminDLQService) Reprocess(ctx context.Context, id string) (*domain.Fai
 	}
 	return fw, nil
 }
+
+func (s *AdminDLQService) ReprocessBatch(ctx context.Context, limit int) (int, error) {
+	traceCtx := observability.InjectTraceContext(ctx)
+	count, err := s.repo.ReprocessBatch(ctx, limit, s.settledTopic, traceCtx)
+	if err != nil {
+		return 0, err
+	}
+	if s.metrics != nil && count > 0 {
+		s.metrics.DLQReprocessedTotal.Add(float64(count))
+	}
+	return count, nil
+}

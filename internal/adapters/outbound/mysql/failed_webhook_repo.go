@@ -227,3 +227,106 @@ func (r *FailedWebhookRepository) Reprocess(
 	fw.ReprocessedAt = &now
 	return &fw, nil
 }
+
+func (r *FailedWebhookRepository) ReprocessBatch(
+	ctx context.Context,
+	limit int,
+	topic string,
+	traceContext map[string]string,
+) (int, error) {
+	ctx, span := otel.Tracer("mysql.failed_webhook_repo").Start(ctx, "FailedWebhookRepository.ReprocessBatch")
+	defer span.End()
+
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return 0, fmt.Errorf("begin reprocess batch tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id, payload
+		FROM failed_webhooks
+		WHERE status = 'FAILED'
+		ORDER BY created_at ASC
+		LIMIT ?
+		FOR UPDATE SKIP LOCKED
+	`, limit)
+	if err != nil {
+		return 0, fmt.Errorf("select failed webhooks batch: %w", err)
+	}
+
+	type item struct {
+		id      string
+		payload json.RawMessage
+	}
+	var batch []item
+	for rows.Next() {
+		var it item
+		var payloadBytes []byte
+		if err := rows.Scan(&it.id, &payloadBytes); err != nil {
+			_ = rows.Close()
+			return 0, fmt.Errorf("scan failed webhook batch: %w", err)
+		}
+		it.payload = json.RawMessage(payloadBytes)
+		batch = append(batch, it)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, err
+	}
+	_ = rows.Close()
+
+	if len(batch) == 0 {
+		_ = tx.Commit()
+		return 0, nil
+	}
+
+	var traceCtxJSON any
+	if len(traceContext) > 0 {
+		if tcBytes, err := json.Marshal(traceContext); err == nil {
+			traceCtxJSON = string(tcBytes)
+		}
+	}
+
+	now := time.Now().UTC()
+	for _, it := range batch {
+		aggregateID := it.id
+		cleanPayload := it.payload
+		var settled domain.PaymentSettledEvent
+		if err := json.Unmarshal(it.payload, &settled); err == nil {
+			if len(settled.AccountID) == 36 {
+				aggregateID = settled.AccountID
+			}
+			if len(settled.SimulationHeaders) > 0 {
+				settled.SimulationHeaders = nil
+				if remarshaled, err := json.Marshal(settled); err == nil {
+					cleanPayload = remarshaled
+				}
+			}
+		}
+
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO outbox_events (id, topic, aggregate_id, payload, trace_context, status, created_at)
+			 VALUES (?, ?, ?, ?, ?, 'PENDING', ?)`,
+			uuid.NewString(), topic, aggregateID, string(cleanPayload), traceCtxJSON, now,
+		); err != nil {
+			return 0, fmt.Errorf("enqueue batch outbox (%s): %w", it.id, err)
+		}
+
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE failed_webhooks SET status = 'REPROCESSED', reprocessed_at = ? WHERE id = ?`,
+			now, it.id,
+		); err != nil {
+			return 0, fmt.Errorf("update batch failed_webhook (%s): %w", it.id, err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit reprocess batch tx: %w", err)
+	}
+	return len(batch), nil
+}

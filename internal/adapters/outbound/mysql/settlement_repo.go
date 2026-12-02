@@ -130,6 +130,15 @@ func (r *LedgerSettlementRepository) SettlePayment(ctx context.Context, cmd doma
 		return nil, fmt.Errorf("insert ledger_entry: %w", err)
 	}
 
+	// 5b. Record balanced Double-Entry Accounting postings (SUM(debits) == SUM(credits)).
+	debitCode, creditCode := "PSP_CLEARING", "MERCHANT_AVAILABLE"
+	if entry.EntryType == domain.EntryTypeDebit {
+		debitCode, creditCode = "MERCHANT_AVAILABLE", "PSP_CLEARING"
+	}
+	if err := insertDoubleEntryPair(ctx, tx, entry.ID, acc.ID, entry.EventID, debitCode, creditCode, entry.AmountCents, entry.CreatedAt.UTC()); err != nil {
+		return nil, err
+	}
+
 	// 6. Insert transactional outbox event in the same ACID transaction.
 	settledEvent := domain.PaymentSettledEvent{
 		EventType:         "payment.settled",

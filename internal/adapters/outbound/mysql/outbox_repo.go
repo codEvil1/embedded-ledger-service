@@ -123,3 +123,37 @@ func (r *OutboxRepository) ProcessPendingBatch(
 	)
 	return published, firstErr
 }
+
+func (r *OutboxRepository) GetStats(ctx context.Context) (domain.OutboxStats, error) {
+	var stats domain.OutboxStats
+	var oldestAge sql.NullFloat64
+
+	const query = `
+		SELECT
+			COUNT(*),
+			COALESCE(TIMESTAMPDIFF(MICROSECOND, MIN(created_at), UTC_TIMESTAMP(6)) / 1000000.0, 0)
+		FROM outbox_events
+		WHERE status = 'PENDING'
+	`
+	if err := r.db.QueryRowContext(ctx, query).Scan(&stats.PendingCount, &oldestAge); err != nil {
+		return stats, fmt.Errorf("query outbox stats: %w", err)
+	}
+	if oldestAge.Valid && oldestAge.Float64 > 0 {
+		stats.OldestPendingAgeSec = oldestAge.Float64
+	}
+	return stats, nil
+}
+
+func (r *OutboxRepository) CleanPublishedOlderThan(ctx context.Context, cutoff time.Time, limit int) (int64, error) {
+	if limit <= 0 {
+		limit = 500
+	}
+	res, err := r.db.ExecContext(ctx,
+		`DELETE FROM outbox_events WHERE status = 'PUBLISHED' AND published_at < ? LIMIT ?`,
+		cutoff.UTC(), limit,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("clean published outbox events: %w", err)
+	}
+	return res.RowsAffected()
+}

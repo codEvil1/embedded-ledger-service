@@ -56,7 +56,7 @@ func (r *AccountRepository) GetByID(ctx context.Context, id string) (*domain.Acc
 	span.SetAttributes(attribute.String("account.id", id))
 
 	const query = `
-		SELECT id, merchant_name, document, balance_cents, status, created_at, updated_at
+		SELECT id, merchant_name, document, balance_cents, pending_cents, status, created_at, updated_at
 		FROM accounts
 		WHERE id = ?
 	`
@@ -67,6 +67,7 @@ func (r *AccountRepository) GetByID(ctx context.Context, id string) (*domain.Acc
 		&acc.MerchantName,
 		&acc.Document,
 		&acc.BalanceCents,
+		&acc.PendingCents,
 		&status,
 		&acc.CreatedAt,
 		&acc.UpdatedAt,
