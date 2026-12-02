@@ -1,7 +1,5 @@
 {
-  "annotations": {
-    "list": []
-  },
+  "annotations": { "list": [] },
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 1,
@@ -10,30 +8,22 @@
   "panels": [
     {
       "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "fieldConfig": {
-        "defaults": { "color": { "mode": "thresholds" }, "unit": "short" }
-      },
-      "gridPos": { "h": 4, "w": 6, "x": 0, "y": 0 },
+      "fieldConfig": { "defaults": { "color": { "mode": "thresholds" }, "unit": "short" } },
+      "gridPos": { "h": 4, "w": 4, "x": 0, "y": 0 },
       "id": 1,
       "options": { "colorMode": "value", "graphMode": "area", "reduceOptions": { "calcs": ["lastNotNull"] } },
-      "targets": [
-        { "expr": "sum(ledger_payments_processed_total{outcome=\"settled\"}) or vector(0)", "legendFormat": "Settled" }
-      ],
-      "title": "Payments Settled (Total)",
+      "targets": [{ "expr": "sum(ledger_payments_processed_total{outcome=\"settled\"}) or vector(0)", "legendFormat": "Settled" }],
+      "title": "Payments Settled",
       "type": "stat"
     },
     {
       "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "fieldConfig": {
-        "defaults": { "color": { "mode": "thresholds" }, "unit": "short" }
-      },
-      "gridPos": { "h": 4, "w": 6, "x": 6, "y": 0 },
+      "fieldConfig": { "defaults": { "color": { "mode": "thresholds" }, "unit": "short" } },
+      "gridPos": { "h": 4, "w": 4, "x": 4, "y": 0 },
       "id": 2,
       "options": { "colorMode": "value", "graphMode": "area", "reduceOptions": { "calcs": ["lastNotNull"] } },
-      "targets": [
-        { "expr": "sum(ledger_payments_processed_total{outcome=\"duplicate\"}) or vector(0)", "legendFormat": "Idempotent Skips" }
-      ],
-      "title": "Idempotent Duplicates Skipped",
+      "targets": [{ "expr": "sum(ledger_payments_processed_total{outcome=\"duplicate\"}) or vector(0)", "legendFormat": "Duplicates" }],
+      "title": "Idempotent Skips",
       "type": "stat"
     },
     {
@@ -41,38 +31,65 @@
       "fieldConfig": {
         "defaults": {
           "color": { "mode": "thresholds" },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              { "color": "green", "value": null },
-              { "color": "orange", "value": 1 },
-              { "color": "red", "value": 5 }
-            ]
-          },
+          "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "orange", "value": 1 }, { "color": "red", "value": 5 }] },
           "unit": "short"
         }
       },
-      "gridPos": { "h": 4, "w": 6, "x": 12, "y": 0 },
+      "gridPos": { "h": 4, "w": 4, "x": 8, "y": 0 },
       "id": 3,
       "options": { "colorMode": "value", "graphMode": "area", "reduceOptions": { "calcs": ["lastNotNull"] } },
-      "targets": [
-        { "expr": "sum(ledger_erp_webhook_dlq_total) or vector(0)", "legendFormat": "DLQ" }
-      ],
-      "title": "Webhooks Sent to DLQ",
+      "targets": [{ "expr": "sum(ledger_erp_webhook_dlq_total) or vector(0)", "legendFormat": "DLQ" }],
+      "title": "Webhooks in DLQ",
       "type": "stat"
     },
     {
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "fieldConfig": {
-        "defaults": { "color": { "mode": "thresholds" }, "unit": "short" }
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "orange", "value": 10 }, { "color": "red", "value": 100 }] },
+          "unit": "short"
+        }
       },
-      "gridPos": { "h": 4, "w": 6, "x": 18, "y": 0 },
-      "id": 4,
+      "gridPos": { "h": 4, "w": 4, "x": 12, "y": 0 },
+      "id": 11,
       "options": { "colorMode": "value", "graphMode": "area", "reduceOptions": { "calcs": ["lastNotNull"] } },
-      "targets": [
-        { "expr": "sum(ledger_dlq_reprocessed_total) or vector(0)", "legendFormat": "Reprocessed" }
-      ],
-      "title": "DLQ Reprocessed",
+      "targets": [{ "expr": "ledger_outbox_pending_count or vector(0)", "legendFormat": "Pending" }],
+      "title": "Outbox Lag (Pending)",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "mappings": [
+            { "options": { "0": { "text": "CLOSED" }, "1": { "text": "HALF-OPEN" }, "2": { "text": "OPEN" } }, "type": "value" }
+          ],
+          "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "orange", "value": 1 }, { "color": "red", "value": 2 }] }
+        }
+      },
+      "gridPos": { "h": 4, "w": 4, "x": 16, "y": 0 },
+      "id": 12,
+      "options": { "colorMode": "background", "graphMode": "none", "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "targets": [{ "expr": "ledger_erp_circuit_breaker_state or vector(0)", "legendFormat": "CB State" }],
+      "title": "ERP Circuit Breaker",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "red", "value": 1 }] },
+          "unit": "short"
+        }
+      },
+      "gridPos": { "h": 4, "w": 4, "x": 20, "y": 0 },
+      "id": 13,
+      "options": { "colorMode": "background", "graphMode": "none", "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "targets": [{ "expr": "ledger_reconciliation_discrepancies or vector(0)", "legendFormat": "Discrepancies" }],
+      "title": "Reconciliation Mismatches",
       "type": "stat"
     },
     {
@@ -80,9 +97,7 @@
       "fieldConfig": { "defaults": { "unit": "reqps" } },
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 4 },
       "id": 5,
-      "targets": [
-        { "expr": "sum by (route, status) (rate(ledger_http_requests_total[1m]))", "legendFormat": "{{route}} ({{status}})" }
-      ],
+      "targets": [{ "expr": "sum by (route, status) (rate(ledger_http_requests_total[1m]))", "legendFormat": "{{route}} ({{status}})" }],
       "title": "API Request Rate by Route & Status",
       "type": "timeseries"
     },
@@ -91,9 +106,7 @@
       "fieldConfig": { "defaults": { "unit": "s" } },
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 4 },
       "id": 6,
-      "targets": [
-        { "expr": "histogram_quantile(0.95, sum by (le, route) (rate(ledger_http_request_duration_seconds_bucket[5m])))", "legendFormat": "p95 {{route}}" }
-      ],
+      "targets": [{ "expr": "histogram_quantile(0.95, sum by (le, route) (rate(ledger_http_request_duration_seconds_bucket[5m])))", "legendFormat": "p95 {{route}}" }],
       "title": "API p95 Latency",
       "type": "timeseries"
     },
@@ -102,9 +115,7 @@
       "fieldConfig": { "defaults": { "unit": "ops" } },
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 12 },
       "id": 7,
-      "targets": [
-        { "expr": "sum by (topic, status) (rate(ledger_outbox_published_total[1m]))", "legendFormat": "{{topic}} - {{status}}" }
-      ],
+      "targets": [{ "expr": "sum by (topic, status) (rate(ledger_outbox_published_total[1m]))", "legendFormat": "{{topic}} - {{status}}" }],
       "title": "Outbox Relay Throughput (Kafka Producer)",
       "type": "timeseries"
     },
@@ -113,9 +124,7 @@
       "fieldConfig": { "defaults": { "unit": "ops" } },
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 12 },
       "id": 8,
-      "targets": [
-        { "expr": "sum by (outcome) (rate(ledger_erp_webhook_delivery_total[1m]))", "legendFormat": "{{outcome}}" }
-      ],
+      "targets": [{ "expr": "sum by (outcome) (rate(ledger_erp_webhook_delivery_total[1m]))", "legendFormat": "{{outcome}}" }],
       "title": "Outbound ERP Webhook Delivery Outcomes",
       "type": "timeseries"
     },
@@ -125,9 +134,9 @@
       "gridPos": { "h": 7, "w": 12, "x": 0, "y": 20 },
       "id": 9,
       "targets": [
-        { "expr": "histogram_quantile(0.95, sum by (le, outcome) (rate(ledger_erp_webhook_delivery_duration_seconds_bucket[5m])))", "legendFormat": "p95 {{outcome}}" }
+        { "expr": "ledger_outbox_oldest_pending_age_seconds or vector(0)", "legendFormat": "Oldest Pending Age (s)" }
       ],
-      "title": "Outbound ERP Webhook p95 Latency",
+      "title": "Outbox Oldest Pending Event Age",
       "type": "timeseries"
     },
     {
@@ -136,18 +145,19 @@
       "gridPos": { "h": 7, "w": 12, "x": 12, "y": 20 },
       "id": 10,
       "targets": [
-        { "expr": "go_goroutines{job=~\"embedded-ledger-.*\"}", "legendFormat": "{{service}} goroutines" }
+        { "expr": "go_goroutines{job=~\"embedded-ledger-.*\"}", "legendFormat": "{{service}} goroutines" },
+        { "expr": "rate(ledger_http_rate_limited_total[1m])", "legendFormat": "Rate Limited /s" }
       ],
-      "title": "Go Runtime Goroutines (API & Worker)",
+      "title": "Go Runtime Goroutines & Rate Limiting",
       "type": "timeseries"
     }
   ],
   "refresh": "5s",
   "schemaVersion": 39,
-  "tags": ["embedded-finance", "ledger", "kafka", "outbox"],
+  "tags": ["embedded-finance", "ledger", "kafka", "outbox", "sre"],
   "templating": { "list": [] },
   "time": { "from": "now-15m", "to": "now" },
   "title": "Embedded Ledger Service - Operations & Finance",
   "uid": "embedded-ledger-ops",
-  "version": 1
+  "version": 2
 }

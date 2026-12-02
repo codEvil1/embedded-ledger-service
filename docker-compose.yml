@@ -65,6 +65,7 @@ services:
     command:
       - |
         /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --create --if-not-exists --topic finance.payment.settled --partitions 3 --replication-factor 1
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --create --if-not-exists --topic finance.payment.settled.retry --partitions 3 --replication-factor 1
         /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --create --if-not-exists --topic finance.payment.settled.dlq --partitions 1 --replication-factor 1
         echo "Kafka topics created successfully:"
         /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --list
@@ -105,6 +106,7 @@ services:
       - --storage.tsdb.path=/prometheus
     volumes:
       - ./deploy/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/observability/alerts.yml:/etc/prometheus/alerts.yml:ro
       - prometheus_data:/prometheus
     ports:
       - "9090:9090"
@@ -139,6 +141,7 @@ services:
     environment:
       SIMULATE_FAILURE_RATE: ${SIMULATE_FAILURE_RATE:-0.0}
       SIMULATE_DELAY_MS: ${SIMULATE_DELAY_MS:-0}
+      ERP_WEBHOOK_HMAC_SECRET: ${ERP_WEBHOOK_HMAC_SECRET:-dev-erp-hmac-secret}
     ports:
       - "8090:8090"
     healthcheck:
@@ -209,15 +212,21 @@ services:
       MYSQL_DATABASE: ${MYSQL_DATABASE:-embedded_ledger}
       KAFKA_BROKERS: kafka:29092
       KAFKA_TOPIC_PAYMENT_SETTLED: finance.payment.settled
+      KAFKA_TOPIC_PAYMENT_SETTLED_RETRY: finance.payment.settled.retry
       KAFKA_TOPIC_PAYMENT_SETTLED_DLQ: finance.payment.settled.dlq
       KAFKA_CONSUMER_GROUP: embedded-ledger-erp-webhook-consumer
+      KAFKA_RETRY_CONSUMER_GROUP: embedded-ledger-erp-webhook-retry-consumer
       OUTBOX_POLL_INTERVAL: 500ms
       OUTBOX_BATCH_SIZE: 20
       ERP_WEBHOOK_URL: http://legacy-erp:8090/erp/webhooks/payment
+      ERP_WEBHOOK_HMAC_SECRET: ${ERP_WEBHOOK_HMAC_SECRET:-dev-erp-hmac-secret}
       ERP_WEBHOOK_TIMEOUT: 3s
       WEBHOOK_MAX_ATTEMPTS: 3
       WEBHOOK_BACKOFF_BASE: 500ms
       WEBHOOK_BACKOFF_MAX: 5s
+      WEBHOOK_ASYNC_RETRY: "true"
+      CIRCUIT_BREAKER_THRESHOLD: "5"
+      CIRCUIT_BREAKER_TIMEOUT: 15s
       OTEL_SERVICE_NAME: embedded-ledger
       OTEL_EXPORTER_OTLP_ENDPOINT: otel-collector:4317
       OTEL_ENABLED: "true"

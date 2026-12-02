@@ -1,0 +1,53 @@
+groups:
+  - name: embedded-ledger-sre-alerts
+    interval: 15s
+    rules:
+      - alert: HighWebhookDLQRate
+        expr: increase(ledger_erp_webhook_dlq_total[5m]) > 0
+        for: 1m
+        labels:
+          severity: warning
+          domain: embedded-finance
+        annotations:
+          summary: "Webhooks falling into Dead Letter Queue"
+          description: "{{ $value }} webhook(s) routed to DLQ in the last 5m. Inspect GET /v1/admin/dlq."
+
+      - alert: OutboxLagHigh
+        expr: ledger_outbox_pending_count > 100 or ledger_outbox_oldest_pending_age_seconds > 30
+        for: 1m
+        labels:
+          severity: critical
+          domain: embedded-finance
+        annotations:
+          summary: "Transactional Outbox lag exceeded threshold"
+          description: "Pending outbox count is {{ $value }} or oldest event is older than 30s."
+
+      - alert: ERPCircuitBreakerOpen
+        expr: ledger_erp_circuit_breaker_state == 2
+        for: 30s
+        labels:
+          severity: critical
+          domain: embedded-finance
+        annotations:
+          summary: "Legacy PHP ERP Circuit Breaker is OPEN"
+          description: "Outbound ERP webhook circuit breaker tripped open due to consecutive failures."
+
+      - alert: LedgerReconciliationMismatch
+        expr: ledger_reconciliation_discrepancies > 0
+        for: 0m
+        labels:
+          severity: page
+          domain: embedded-finance
+        annotations:
+          summary: "CRITICAL: Accounting reconciliation discrepancy detected"
+          description: "{{ $value }} accounting discrepancy(ies) detected. Run GET /v1/admin/reconciliation immediately."
+
+      - alert: HighAPILatencyP95
+        expr: histogram_quantile(0.95, sum by (le, route) (rate(ledger_http_request_duration_seconds_bucket[5m]))) > 0.5
+        for: 2m
+        labels:
+          severity: warning
+          domain: embedded-finance
+        annotations:
+          summary: "API p95 latency above 500ms on {{ $labels.route }}"
+          description: "Route {{ $labels.route }} p95 latency is {{ $value }}s."
